@@ -89,7 +89,9 @@ body.dark .plan,.lamp.wait .plan{border-color:var(--line)}
 body.dark .bar,.lamp.wait .bar{background:var(--lamp)}
 body.dark .bar .off{background:#0A0C22}
 .lamp.wait .bar .off{background:var(--night)}
-.hours{display:flex;justify-content:space-between;font:11px var(--mono);opacity:.7;margin-top:5px}
+.ticks{position:relative;font:11px var(--mono)}
+.mark{position:absolute;line-height:13px;white-space:nowrap;opacity:.85}
+.pin{position:absolute;top:0;width:1px;background:currentColor;opacity:.45}
 .tom{margin:10px 0 0;font-size:13px;opacity:.8}
 .addplan{margin-top:18px;font-size:14px;opacity:.85}
 
@@ -396,7 +398,14 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
         post(N.reset, 'press').then(function () { toast('Налаштування скинуто. Підключіться до мережі «Svitlo-Setup».'); }, noAnswer);
     };
   }
-  function grpVis() { var r = $('#i-region'), off = r.value === 'Вимкнено' || !r.value; $('#grp-row').hidden = off; $('#grp-hint').hidden = off; }
+  function grpVis() {
+    var r = $('#i-region'), off = r.value === 'Вимкнено' || !r.value, h = $('#grp-hint');
+    $('#grp-row').hidden = off; h.hidden = off;
+    var site = r.value.indexOf('Київ') === 0 ? 'https://www.dtek-kem.com.ua/ua/shutdowns' : r.value.indexOf('ДнЕМ') > 0 ? 'https://www.dtek-dnem.com.ua/ua/shutdowns' : '';
+    setHTML(h, site
+      ? 'Де взяти номер черги: відкрийте <a class="lnk" href="' + site + '" target="_blank" rel="noopener">сайт ДТЕК</a>, введіть свою вулицю і будинок. Під адресою буде напис «Черга» з номером, наприклад 12.1.'
+      : 'Номер черги шукайте за своєю адресою на сайті вашого постачальника електроенергії.');
+  }
 
   // ---------- графік ----------
   function parseSched() {
@@ -424,6 +433,22 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
   }
   function schedOn() { var r = str(N.region); return !!r && r !== 'Вимкнено' && !!str(N.group); }
 
+  // підписи часу на межах відключень; коли тісно, розкладаємо в кілька рядків
+  function ticks(slots) {
+    var marks = [], rows = [];
+    slots.forEach(function (x) { x.forEach(function (m) { if (m > 0 && m < 1440 && marks.indexOf(m) < 0) marks.push(m); }); });
+    marks.sort(function (a, b) { return a - b; });
+    var html = marks.map(function (m) {
+      var x = m / 14.4, r = -1;
+      for (var i = 0; i < rows.length; i++) if (x - rows[i] >= 14) { r = i; break; }
+      if (r < 0) { r = rows.length; rows.push(x); } else rows[r] = x;
+      var al = x < 7 ? '0' : x > 93 ? '-100%' : '-50%';
+      return '<span class="pin" style="left:' + x + '%;height:' + (4 + r * 14) + 'px"></span>' +
+        '<span class="mark" style="left:' + x + '%;top:' + (5 + r * 14) + 'px;transform:translateX(' + al + ')">' + hm(m) + '</span>';
+    }).join('');
+    return '<div class="ticks" aria-hidden="true" style="height:' + (marks.length ? 19 + (rows.length - 1) * 14 : 0) + 'px">' + html + '</div>';
+  }
+
   function renderPlan() {
     var plan = $('#plan'), add = $('#addplan'), on = schedOn(), raw = str(N.sched);
     add.hidden = on || !S[N.region];
@@ -448,7 +473,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     var label = t.slots.length ? 'Сьогодні без світла: ' + slotsText(t.slots) : 'Сьогодні без відключень';
     setHTML(plan, '<p class="next">' + next + '</p>' +
       '<div class="bar" role="img" aria-label="' + esc(label) + '">' + bar + '</div>' +
-      '<div class="hours" aria-hidden="true"><span>0</span><span>6</span><span>12</span><span>18</span><span>24</span></div>' +
+      ticks(t.slots) +
       (tomText(sc.tomorrow) ? '<p class="tom">' + tomText(sc.tomorrow) + '</p>' : ''));
   }
 
@@ -568,7 +593,12 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
       } else if (!chat) {
         $('#chat-body').innerHTML = '<div class="meta">Відкрийте свого бота в Telegram і надішліть йому <b>/start</b>. Датчик сам знайде ваш чат. Щоб сповіщення бачила вся сім\'я, додайте бота в групу й напишіть <b>/start</b> там.</div><div class="meta" id="chat-wait" style="margin-top:8px"></div>';
       } else {
-        $('#chat-body').innerHTML = '<div class="meta">Чат прив\'язано, сповіщення йдуть туди. <button class="lnk" type="button" id="a-chat">Змінити</button></div>';
+        $('#chat-body').innerHTML = '<div class="meta">Чат прив\'язано, сповіщення йдуть туди. <button class="lnk" type="button" id="a-chat">Змінити</button></div>' +
+          '<details class="help"><summary>Сповіщення для всієї сім\'ї</summary><ol>' +
+          '<li>Створіть у Telegram групу, додайте туди рідних і свого бота.</li>' +
+          '<li>Тут натисніть «Змінити» біля чату.</li>' +
+          '<li>Напишіть у групі <b>/start</b>. Далі всі сповіщення йтимуть у групу.</li>' +
+          '</ol></details>';
         $('#a-chat').onclick = function () {
           if (confirm('Відв\'язати цей чат? Потім надішліть /start боту з потрібного чату або групи.')) post(N.chat, 'set', '').then(schedule, noAnswer);
         };
