@@ -147,6 +147,7 @@ button,.pick{font:600 15px var(--body);padding:11px 16px;border-radius:12px;bord
 button{background:var(--ink);color:var(--card)}
 button.ghost,.pick{background:transparent;color:var(--ink);border-color:var(--line)}
 button.danger{background:transparent;color:var(--bad);border-color:var(--bad)}
+a.lnk{font-weight:600;color:inherit;text-decoration:underline;text-decoration-color:var(--lamp);text-decoration-thickness:2px;text-underline-offset:3px}
 button.lnk{background:none;border:0;padding:0;font:inherit;font-weight:600;color:inherit;text-decoration:underline;text-decoration-color:var(--lamp);text-decoration-thickness:2px;text-underline-offset:3px}
 .lamp button.lnk{text-decoration-color:currentColor}
 button:focus-visible,summary:focus-visible,.vh:focus-visible+.pick{outline:3px solid var(--lamp);outline-offset:2px}
@@ -601,7 +602,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
       body.innerHTML = '<p class="hint" style="margin:0"><b>Встановлюю оновлення.</b> Не вимикайте датчик — за хвилину він перезапуститься сам.</p>';
     } else if (avail) {
       body.innerHTML = '<p class="hint">Вийшла нова версія <b>' + esc(latest) + '</b>. У вас ' + esc(ver || '—') + '.' +
-        (relUrl ? ' <a href="' + esc(relUrl) + '" target="_blank" rel="noopener">Що змінилось</a>' : '') + '</p>' +
+        (relUrl ? ' <a href="' + esc(relUrl) + '" class="lnk" target="_blank" rel="noopener">Що змінилось</a>' : '') + '</p>' +
         '<div class="row" style="margin-top:0"><button type="button" id="b-upd">Оновити до ' + esc(latest) + '</button></div>';
       $('#b-upd').onclick = function () {
         post(N.upd, 'install').then(function () {
