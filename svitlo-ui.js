@@ -584,7 +584,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     }
   }
 
-  var installing = 0, instFrom = '', checking = 0, relUrl = '';
+  var installing = 0, instFrom = '', checking = 0, relUrl = '', relAsked = false;
   function renderUpdate() {
     var ver = str(N.ver), u = S[N.upd] || {}, on = val(N.updOn);
     var st = String(u.state || ''), latest = String(u.value || '');
@@ -676,7 +676,14 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     es.addEventListener('state', function (e) {
       var d; try { d = JSON.parse(e.data); } catch (x) { return; }
       S[d.id] = d;
-      if (d.id === N.upd && d.release_url) relUrl = d.release_url;
+      if (d.id === N.upd) {
+        if (d.release_url) relUrl = d.release_url;
+        else if (d.state === 'UPDATE AVAILABLE' && !relUrl && !relAsked) {   // у коротких подіях посилання на реліз немає
+          relAsked = true;
+          fetch('/update/' + encodeURIComponent(N.upd.slice(7)) + '?detail=all').then(function (r) { return r.json(); })
+            .then(function (j) { if (j.release_url) { relUrl = j.release_url; $('#upd-body').__k = ''; schedule(); } }, function () { relAsked = false; });
+        }
+      }
       if (d.id === N.volt && typeof d.value === 'number') {
         trace.push({ t: Date.now(), v: d.value });
         if (trace.length > 900) trace.shift();
