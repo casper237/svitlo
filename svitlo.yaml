@@ -1,0 +1,712 @@
+# «Світло» — датчик наявності електрики на ESP32-C3 SuperMini.
+# Живлення: зарядка в розетці → USB-C ESP. На пінах 5V/GND іоністор 1.5F + 1000 мкФ.
+# Дільник: 5V →100k→100k→ GPIO3 →100k→ GND (1/3).
+# Світло зникло → напруга 5V повільно сідає (живить іоністор) → ESP помічає просідання
+# відносно звичайного рівня і пише в Telegram. Повернулось → пише, скільки не було.
+#
+# Налаштування користувачем (без комп'ютера):
+#   1. Перше ввімкнення → Wi-Fi точка «Svitlo-Setup» → вибрати домашній Wi-Fi, ввести пароль.
+#   2. Сторінка пристрою (http://svitlo-XXXXXX.local або IP) → ввести токен бота, назву місця.
+#   3. Написати своєму боту /start → Chat ID підставиться сам, прийде «Датчик підключено».
+# Кнопка BOOT: коротко — тест у Telegram; 3–8 с — перезапуск; 10+ с — скидання налаштувань.
+
+substitutions:
+  ap_name: "Svitlo-Setup"
+  fw_version: "1.3.0"        # версія прошивки — збільшувати перед кожним випуском
+
+esphome:
+  name: svitlo
+  friendly_name: Світло
+  name_add_mac_suffix: true
+  includes:
+    - svitlo.h
+  project:
+    name: "svitlo.sensor"
+    version: ${fw_version}
+  on_boot:
+    - priority: 600            # до запуску вебсервера: застосувати пароль сторінки (або зняти, якщо не задано)
+      then:
+        - lambda: 'sv::web_lock(id(web_pass).state);'
+    - priority: -100
+      then:
+        - lambda: 'id(armed) = false; id(stable_cnt) = 0;'
+        - delay: 5s
+        - lambda: 'id(journal_txt).publish_state(sv::journal_text(id(jr)));'
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+preferences:
+  flash_write_interval: 1s     # час зникнення світла пишемо у флеш одразу — живлення ось-ось зникне
+
+logger:
+  level: INFO
+
+api:
+  reboot_timeout: 0s           # працює і без Home Assistant
+
+ota:
+  - platform: esphome
+  - platform: web_server       # оновлення прошивки файлом зі сторінки пристрою
+  - platform: http_request     # оновлення з GitHub за кнопкою на сторінці
+    id: ota_http
+
+# Нові версії з GitHub. Датчик лише ДІЗНАЄТЬСЯ про них (раз на 12 год, якщо увімкнено перемикач
+# «Перевіряти оновлення»); встановлення — тільки після натискання «Оновити» на сторінці.
+update:
+  - platform: http_request
+    name: "Оновлення прошивки"
+    id: fw_update
+    source: https://raw.githubusercontent.com/casper237/svitlo/firmware/manifest.json
+    update_interval: never
+
+switch:
+  - platform: template
+    name: "Перевіряти оновлення"
+    id: upd_check
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+    icon: mdi:update
+    on_turn_on:
+      - component.update: fw_update
+
+wifi:
+  output_power: 8.5dB          # у SuperMini слабка антена: на повній потужності Wi-Fi часто не тримається
+  power_save_mode: none        # швидша реакція; живлення від зарядки, економити нема чого
+  ap:
+    ssid: ${ap_name}
+
+# Власна сторінка першого підключення (portal/index.html → portal/build.py)
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [captive_portal]
+
+captive_portal:
+
+improv_serial:
+
+web_server:
+  port: 80
+  version: 1
+  css_url: ""
+  js_url: "/0.js"
+  js_include: "svitlo-ui.js"   # власна сторінка (без інтернету)
+  auth:                        # пароль задає користувач на сторінці (text «Пароль сторінки»); логін завжди admin.
+    type: digest               # Значення нижче — заглушка до on_boot, справжній пароль ставить sv::web_lock.
+    username: admin
+    password: "77d311fb0e9165509207f8bf"
+
+time:
+  - platform: sntp
+    id: sntp_time
+    timezone: Europe/Kyiv
+
+http_request:
+  id: http_cli
+  timeout: 10s
+  verify_ssl: true
+  max_concurrent_requests: 2   # перевірка оновлень іде у фоні, не має заважати Telegram
+
+globals:
+  - id: baseline               # звичайна напруга 5V від зарядки
+    type: float
+    initial_value: '0'
+  - id: last_v
+    type: float
+    initial_value: '0'
+  - id: stable_cnt
+    type: int
+    initial_value: '0'
+  - id: armed                  # рівень устаканився — можна стежити
+    type: bool
+    initial_value: 'false'
+  - id: power_on
+    type: bool
+    initial_value: 'true'
+  - id: below_cnt
+    type: int
+    initial_value: '0'
+  - id: above_cnt
+    type: int
+    initial_value: '0'
+  - id: lost_ts                # коли зникло світло (unix-час; 1 = час невідомий; 0 = все гаразд)
+    type: int
+    restore_value: true
+    initial_value: '0'
+  - id: lost_sent              # повідомлення «зникло» реально пішло
+    type: bool
+    restore_value: true
+    initial_value: 'false'
+  - id: boot_restore_pending   # після перезавантаження треба повідомити «повернулось»
+    type: bool
+    initial_value: 'false'
+  - id: ip_hash               # під якою адресою датчик востаннє повідомив про себе в Telegram
+    type: uint32_t
+    restore_value: true
+    initial_value: '0'
+  - id: jr                     # журнал відключень: 20 × [початок, тривалість]
+    type: std::array<uint32_t, 40>
+    restore_value: true
+  - id: tg_upd                 # номер останнього обробленого повідомлення боту
+    type: int64_t
+    initial_value: '0'
+  - id: tg_synced              # перше опитування після запуску лише запам'ятовує номер
+    type: bool
+    initial_value: 'false'
+  - id: tg_tick
+    type: int
+    initial_value: '0'
+  - id: remind_key             # про яке відключення за графіком уже попередили (пам'ятаємо і після перезапуску)
+    type: int
+    restore_value: true
+    initial_value: '-1'
+  - id: change_ts              # коли змінився стан (для сторінки: «з 14:32»)
+    type: int
+    initial_value: '0'
+
+text:
+  - platform: template
+    name: "Пароль сторінки"
+    id: web_pass
+    mode: password
+    optimistic: true
+    restore_value: true
+    max_length: 32
+    entity_category: config
+    icon: mdi:lock
+    on_value:
+      - lambda: 'sv::web_lock(x);'
+  - platform: template
+    name: "Telegram: токен бота"
+    id: tg_token
+    mode: password
+    optimistic: true
+    restore_value: true
+    max_length: 64
+    entity_category: config
+    icon: mdi:key
+  - platform: template
+    name: "Telegram: Chat ID"
+    id: tg_chat
+    mode: text
+    optimistic: true
+    restore_value: true
+    max_length: 24
+    entity_category: config
+    icon: mdi:account
+  - platform: template
+    name: "Назва місця"
+    id: place
+    mode: text
+    optimistic: true
+    restore_value: true
+    initial_value: "Дім"
+    max_length: 40
+    entity_category: config
+    icon: mdi:home
+
+  - platform: template
+    name: "Графік: черга"          # наприклад 2.1
+    id: sch_group
+    mode: text
+    optimistic: true
+    restore_value: true
+    max_length: 8
+    entity_category: config
+    icon: mdi:numeric
+    on_value:
+      - lambda: 'sv::sched().dirty = true;'
+
+select:
+  - platform: template
+    name: "Графік: регіон"
+    id: sch_region
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    icon: mdi:calendar-clock
+    options:
+      - "Вимкнено"
+      - "Київ · ДТЕК Київські електромережі"
+      - "Дніпро · ДнЕМ"
+      - "Дніпро · ЦЕК"
+    initial_option: "Вимкнено"
+    on_value:
+      - lambda: 'sv::sched().dirty = true;'
+
+number:
+  - platform: template
+    name: "Поріг просідання"
+    id: drop_thr
+    unit_of_measurement: V
+    min_value: 0.05
+    max_value: 1.0
+    step: 0.05
+    initial_value: 0.2
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    mode: box
+
+sensor:
+  - platform: adc
+    id: vbus
+    internal: true
+    pin: GPIO3
+    attenuation: 12db
+    samples: 8
+    update_interval: 250ms
+    filters:
+      - multiply: 3.0          # дільник 1/3
+    on_value:
+      - lambda: |-
+          float v = x;
+          if (!id(armed)) {
+            // чекаємо, поки іоністор зарядиться і напруга стане рівною
+            if (v > 4.3 && fabsf(v - id(last_v)) < 0.03f) id(stable_cnt)++; else id(stable_cnt) = 0;
+            id(last_v) = v;
+            if (id(stable_cnt) >= 20) {          // ~5 с рівно
+              id(armed) = true;
+              id(baseline) = v;
+              id(power_on) = true;
+              if (id(lost_ts) != 0) id(boot_restore_pending) = true;
+              { auto t = id(sntp_time).now(); id(change_ts) = t.is_valid() ? (int) t.timestamp : 0; }
+              ESP_LOGI("svitlo", "Стежу. Звичайний рівень %.2f V", v);
+            }
+            return;
+          }
+          float thr = id(drop_thr).state;
+          if (id(power_on)) {
+            if (v < id(baseline) - thr) {
+              id(below_cnt)++;
+            } else {
+              id(below_cnt) = 0;
+              id(baseline) = id(baseline) * 0.995f + v * 0.005f;   // повільно підлаштовуємось під зарядку
+            }
+            if (id(below_cnt) >= 2) {
+              id(below_cnt) = 0;
+              id(power_on) = false;
+              auto t = id(sntp_time).now();
+              id(lost_ts) = t.is_valid() ? (int) t.timestamp : 1;
+              id(change_ts) = t.is_valid() ? (int) t.timestamp : 0;
+              id(lost_sent) = false;
+              ESP_LOGW("svitlo", "Світло зникло: %.2f V (рівень %.2f V)", v, id(baseline));
+              id(on_lost).execute();
+            }
+          } else {
+            if (v > id(baseline) - thr / 2) id(above_cnt)++; else id(above_cnt) = 0;
+            if (id(above_cnt) >= 8) {            // ~2 с стабільно
+              id(above_cnt) = 0;
+              id(power_on) = true;
+              { auto t = id(sntp_time).now(); id(change_ts) = t.is_valid() ? (int) t.timestamp : 0; }
+              ESP_LOGW("svitlo", "Світло повернулось: %.2f V", v);
+              id(on_restored).execute();
+            }
+          }
+  - platform: copy
+    source_id: vbus
+    name: "Напруга живлення"
+    unit_of_measurement: V
+    device_class: voltage
+    accuracy_decimals: 2
+    filters:
+      - throttle: 1s
+  - platform: template
+    name: "Звичайний рівень (база)"
+    unit_of_measurement: V
+    device_class: voltage
+    accuracy_decimals: 2
+    entity_category: diagnostic
+    lambda: 'return id(baseline);'
+    update_interval: 5s
+  - platform: template
+    name: "Стан з (unix)"
+    id: since
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    lambda: 'return id(change_ts);'
+    update_interval: 5s
+  - platform: wifi_signal
+    name: "Сигнал Wi-Fi"
+    update_interval: 60s
+    entity_category: diagnostic
+
+binary_sensor:
+  - platform: template
+    name: "Пароль сторінки задано"
+    entity_category: diagnostic
+    lambda: 'return !id(web_pass).state.empty();'
+  - platform: template
+    name: "Токен бота задано"     # сторінка не бачить сам токен (він прихований), лише цей прапорець
+    entity_category: diagnostic
+    lambda: 'return id(tg_token).state.size() > 20;'
+  - platform: template
+    name: "Світло"
+    device_class: power
+    lambda: 'return id(armed) ? id(power_on) : true;'
+  - platform: gpio
+    id: btn
+    pin:
+      number: GPIO9
+      inverted: true
+      mode: INPUT_PULLUP
+    internal: true
+    on_press:
+      - script.execute: hold_feedback
+    on_release:
+      - script.stop: hold_feedback
+      - light.turn_off: led
+    on_click:
+      - min_length: 50ms
+        max_length: 1s
+        then:
+          - script.execute: { id: tg_test }
+      - min_length: 3s
+        max_length: 8s
+        then:
+          - button.press: btn_restart
+      - min_length: 10s
+        max_length: 60s
+        then:
+          - button.press: btn_factory
+
+output:
+  - platform: gpio
+    id: led_out
+    pin:
+      number: GPIO8
+      inverted: true
+
+light:
+  - platform: binary
+    id: led
+    output: led_out
+    internal: true
+
+text_sensor:
+  - platform: template
+    name: "Останнє відключення"
+    id: last_outage
+    icon: mdi:history
+  - platform: template
+    name: "Графік"
+    id: sched_txt
+    icon: mdi:calendar-clock
+  - platform: template
+    name: "Журнал відключень"
+    id: journal_txt
+    icon: mdi:format-list-bulleted
+  - platform: template
+    name: "Версія прошивки"
+    entity_category: diagnostic
+    lambda: 'return {ESPHOME_PROJECT_VERSION};'
+    update_interval: 30s
+  - platform: template
+    name: "Telegram стан"
+    id: tg_status
+    icon: mdi:send-check
+  - platform: wifi_info
+    ip_address:
+      name: "IP-адреса"
+      id: ip_txt
+      entity_category: diagnostic
+      on_value:
+        # адреса змінилась (роутер видав іншу) → одне повідомлення з новим посиланням
+        - delay: 15s
+        - lambda: |-
+            std::string ip = id(ip_txt).state;
+            if (ip.empty() || ip.rfind("0.", 0) == 0) return;
+            uint32_t h = fnv1_hash(ip);
+            if (h == id(ip_hash)) return;
+            bool ready = id(tg_token).state.size() > 20 && !id(tg_chat).state.empty();
+            if (!ready) return;                       // адресу надішле привітання після /start
+            bool first = id(ip_hash) == 0;
+            id(ip_hash) = h;
+            if (first) return;                        // після оновлення прошивки — без зайвих повідомлень
+            id(tg_send).execute("ℹ️ " + std::string(id(place).state.empty() ? "Дім" : id(place).state) +
+                                ": датчик отримав нову адресу.\nСторінка датчика: http://" + ip, 0);
+    ssid:
+      name: "Мережа Wi-Fi"
+      entity_category: diagnostic
+
+button:
+  - platform: template
+    name: "Надіслати тест у Telegram"
+    icon: mdi:send
+    on_press:
+      - script.execute: tg_test
+  - platform: template
+    name: "Перевірити оновлення"
+    icon: mdi:update
+    on_press:
+      - component.update: fw_update
+  - platform: restart
+    id: btn_restart
+    name: "Перезапуск"
+  - platform: factory_reset
+    id: btn_factory
+    name: "Скинути всі налаштування"
+
+interval:
+  # Чи є нова прошивка на GitHub. Лише коли дозволено і світло є (без світла бережемо запас іоністора).
+  - interval: 12h
+    startup_delay: 90s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(upd_check).state && id(power_on) && network::is_connected();'
+          then:
+            - component.update: fw_update
+  # Опитуємо бота: /start прив'язує чат (особистий або групу), /status — відповідь про стан.
+  # Поки світла немає — не опитуємо, бережемо запас іоністора.
+  - interval: 5s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              if (id(tg_token).state.size() <= 20) return false;
+              id(tg_tick)++;
+              if (id(tg_chat).state.empty()) return true;          // чекаємо /start — частіше
+              return id(power_on) && id(tg_tick) % 2 == 0;         // інакше раз на 10 с
+          then:
+            - if:
+                condition: wifi.connected
+                then:
+                  - http_request.get:
+                      url: !lambda |-
+                        std::string off = id(tg_upd) > 0 ? to_string((long long) id(tg_upd) + 1) : "-1";
+                        return "https://api.telegram.org/bot" + id(tg_token).state +
+                               "/getUpdates?limit=1&timeout=0&allowed_updates=%5B%22message%22%5D&offset=" + off;
+                      capture_response: true
+                      max_response_buffer_size: 4096
+                      on_response:
+                        then:
+                          - lambda: |-
+                              if (response->status_code != 200) {
+                                ESP_LOGW("svitlo", "getUpdates: HTTP %d (перевірте токен)", response->status_code);
+                                id(tg_status).publish_state(response->status_code == 401 || response->status_code == 404
+                                    ? "Бот не приймає токен — перевірте його" : "Telegram відповів помилкою " + to_string(response->status_code));
+                                return;
+                              }
+                              long long uid = 0, chat = 0;
+                              std::string text;
+                              bool parsed = json::parse_json(body, [&](JsonObject root) -> bool {
+                                JsonArray res = root["result"];
+                                if (res.size() == 0) return true;
+                                JsonObject u = res[0];
+                                uid = u["update_id"].as<long long>();
+                                JsonVariant c = u["message"]["chat"]["id"];
+                                if (!c.isNull()) chat = c.as<long long>();
+                                text = u["message"]["text"] | "";
+                                return true;
+                              });
+                              if (!parsed) {             // надто довге повідомлення — просто пропустити його
+                                size_t p = body.find("\"update_id\":");
+                                if (p != std::string::npos) uid = atoll(body.c_str() + p + 12);
+                              }
+                              bool was_synced = id(tg_synced);
+                              id(tg_synced) = true;
+                              if (uid != 0) id(tg_upd) = uid;
+                              std::string bound = id(tg_chat).state;
+                              if (bound.empty()) {
+                                if (chat == 0) {
+                                  if (id(tg_status).state != "Чекаю /start від вас у боті") id(tg_status).publish_state("Чекаю /start від вас у боті");
+                                  return;
+                                }
+                                auto call = id(tg_chat).make_call();
+                                call.set_value(to_string(chat));
+                                call.perform();
+                                ESP_LOGI("svitlo", "Чат прив'язано");
+                                id(tg_hello).execute();
+                                return;
+                              }
+                              if (!was_synced || uid == 0 || to_string(chat) != bound) return;
+                              if (text.rfind("/status", 0) == 0) id(tg_stat).execute();
+
+  # Графік відключень: перечитуємо раз на 15 хв (після помилки — за 2 хв), попереджаємо за 30 хв.
+  - interval: 30s
+    then:
+      - lambda: |-
+          auto &S = sv::sched();
+          auto now = id(sntp_time).now();
+          bool enabled = id(sch_region).current_option() != "Вимкнено" && !id(sch_group).state.empty();
+          if (!enabled) {
+            if (S.ok || S.failed || S.dirty) { S.ok = false; S.failed = false; S.dirty = false; id(sched_txt).publish_state(""); }
+            return;
+          }
+          if (!now.is_valid() || !id(power_on) || !network::is_connected()) return;
+          uint32_t age = millis() - S.fetched_ms;
+          if (S.dirty || S.fetched_ms == 0 || age > (S.ok ? 900000u : 120000u)) {
+            sv::fetch(id(http_cli), id(sch_region).current_option(), id(sch_group).state);
+            std::string t = sv::text();
+            if (id(sched_txt).state != t) id(sched_txt).publish_state(t);
+          }
+          int st, en;
+          if (sv::next_outage(now, st, en)) {
+            int cur = now.hour * 60 + now.minute, left = st - cur;
+            int key = now.day_of_year * 1440 + st;
+            if (left > 0 && left <= 30 && key != id(remind_key)) {
+              id(remind_key) = key;
+              id(tg_send).execute("⏰ " + std::string(id(place).state.empty() ? "Дім" : id(place).state) +
+                                  ": за графіком о " + sv::hm(st) + " вимкнуть світло (до " + sv::hm(en) + ").", 0);
+            }
+          }
+
+  # після перезавантаження (світло повернулось, коли ESP вже вимкнулась) — повідомити, коли є Wi-Fi і час
+  - interval: 3s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(boot_restore_pending) && id(sntp_time).now().is_valid();'
+          then:
+            - if:
+                condition: wifi.connected
+                then:
+                  - lambda: 'id(boot_restore_pending) = false;'
+                  - script.execute: on_restored
+
+script:
+  - id: tg_send
+    mode: queued
+    max_runs: 6
+    parameters:
+      msg: std::string
+      kind: int                # 1 = «зникло» (відмічаємо доставку)
+    then:
+      - if:
+          condition:
+            lambda: 'return id(tg_token).state.size() > 20 && !id(tg_chat).state.empty();'
+          then:
+            - wait_until:
+                condition: wifi.connected
+                timeout: 20s
+            - http_request.post:
+                url: !lambda 'return "https://api.telegram.org/bot" + id(tg_token).state + "/sendMessage";'
+                request_headers:
+                  Content-Type: application/json
+                json: |-
+                  root["chat_id"] = id(tg_chat).state;
+                  root["text"] = msg;
+                on_response:
+                  then:
+                    - lambda: |-
+                        int c = response->status_code;
+                        ESP_LOGI("svitlo", "Telegram: HTTP %d", c);
+                        if (c == 200 && kind == 1) id(lost_sent) = true;
+                        auto t = id(sntp_time).now();
+                        std::string at = t.is_valid() ? t.strftime(" о %H:%M") : "";
+                        if (c == 200) id(tg_status).publish_state("Надіслано" + at);
+                        else if (c == 401 || c == 404) id(tg_status).publish_state("Бот не приймає токен — перевірте його");
+                        else if (c == 400) id(tg_status).publish_state("Чат не знайдено — надішліть боту /start і змініть чат");
+                        else if (c == 403) id(tg_status).publish_state("Бот заблоковано в чаті — розблокуйте його");
+                        else id(tg_status).publish_state("Не вдалося надіслати (" + to_string(c) + ")");
+          else:
+            - logger.log: "Telegram ще не налаштовано (токен / Chat ID)"
+            - lambda: 'id(tg_status).publish_state("Не налаштовано");' 
+
+  - id: on_lost
+    then:
+      - script.execute:
+          id: tg_send
+          msg: !lambda |-
+            auto t = id(sntp_time).now();
+            std::string when = t.is_valid() ? t.strftime("%H:%M") : "";
+            return "🔴 " + std::string(id(place).state.empty() ? "Дім" : id(place).state) + ": світло зникло" + (when.empty() ? "" : " о " + when) + ".";
+          kind: 1
+
+  - id: on_restored
+    then:
+      - lambda: |-
+          auto t = id(sntp_time).now();
+          std::string msg = "🟢 " + std::string(id(place).state.empty() ? "Дім" : id(place).state) + ": світло повернулось";
+          if (t.is_valid()) msg += " о " + t.strftime("%H:%M");
+          msg += ".";
+          std::string dur = "";
+          if (id(lost_ts) > 1 && t.is_valid()) {
+            int s = (int) t.timestamp - id(lost_ts);
+            if (s < 0) s = 0;
+            int h = s / 3600, m = (s % 3600) / 60;
+            char buf[48];
+            if (h > 0) snprintf(buf, sizeof(buf), "%d год %d хв", h, m);
+            else if (m > 0) snprintf(buf, sizeof(buf), "%d хв", m);
+            else snprintf(buf, sizeof(buf), "%d с", s);
+            dur = buf;
+            msg += " Не було " + dur + ".";
+          }
+          if (!id(lost_sent)) msg += "\n(повідомлення про зникнення не вдалося надіслати)";
+          if (id(lost_ts) > 1 && t.is_valid()) {
+            sv::journal_add(id(jr), (uint32_t) id(lost_ts), (uint32_t) std::max(0, (int) t.timestamp - id(lost_ts)));
+            id(journal_txt).publish_state(sv::journal_text(id(jr)));
+          }
+          if (t.is_valid()) id(last_outage).publish_state(t.strftime("%d.%m %H:%M") + (dur.empty() ? "" : ", не було " + dur));
+          id(lost_ts) = 0;
+          id(lost_sent) = false;
+          id(tg_send).execute(msg, 0);
+
+  - id: tg_test
+    then:
+      - script.execute:
+          id: tg_send
+          msg: !lambda |-
+            char buf[96];
+            snprintf(buf, sizeof(buf), "%.2f V (звичайно %.2f V)", id(vbus).state, id(baseline));
+            return "✅ " + std::string(id(place).state.empty() ? "Дім" : id(place).state) + ": датчик на зв'язку. Світло " +
+                   std::string(id(power_on) ? "є" : "НЕМАЄ") + ", " + buf + ".\nСторінка датчика: http://" + id(ip_txt).state;
+          kind: 0
+
+  - id: tg_stat                # відповідь на /status
+    then:
+      - script.execute:
+          id: tg_send
+          msg: !lambda |-
+            std::string pl = std::string(id(place).state.empty() ? "Дім" : id(place).state);
+            auto t = id(sntp_time).now();
+            std::string m;
+            if (!id(armed)) m = "⏳ " + pl + ": датчик ще готується, спробуйте за хвилину.";
+            else {
+              m = (id(power_on) ? "💡 " + pl + ": світло є" : "🌑 " + pl + ": світла немає");
+              if (id(change_ts) > 0 && t.is_valid()) {
+                auto since = ESPTime::from_epoch_local(id(change_ts));
+                m += " з " + since.strftime("%H:%M") + " (" + sv::dur_text((int) t.timestamp - id(change_ts)) + ")";
+              }
+              m += ".";
+            }
+            int st, en;
+            if (sv::sched().ok) {
+              if (sv::next_outage(t, st, en)) {
+                int cur = t.hour * 60 + t.minute;
+                if (st <= cur) m += "\nЗа графіком зараз відключення до " + sv::hm(en) + ".";
+                else m += "\nЗа графіком наступне відключення: " + std::string(st >= 1440 ? "завтра " : "") + sv::hm(st) + "–" + sv::hm(en) + ".";
+              } else m += "\nЗа графіком відключень попереду немає.";
+            }
+            if (!id(last_outage).state.empty()) m += "\nОстаннє відключення: " + id(last_outage).state + ".";
+            return m;
+          kind: 0
+
+  - id: tg_hello
+    then:
+      - script.execute:
+          id: tg_send
+          msg: !lambda |-
+            id(ip_hash) = fnv1_hash(id(ip_txt).state);
+            return "👋 Датчик світла «" + std::string(id(place).state.empty() ? "Дім" : id(place).state) +
+                   "» підключено. Повідомлятиму, коли світло зникне і повернеться.\nСторінка датчика: http://" + id(ip_txt).state +
+                   "\nЗбережіть це повідомлення — за посиланням налаштування датчика.\nНапишіть /status, щоб дізнатися, чи є світло зараз.";
+          kind: 0
+
+  - id: hold_feedback          # підказка світлодіодом, поки тримаєш кнопку
+    mode: restart
+    then:
+      - delay: 3s
+      - light.turn_on: led     # 3 с — відпусти, буде перезапуск
+      - delay: 7s
+      - repeat:                # 10 с — блимає: відпусти, буде скидання
+          count: 100
+          then:
+            - light.toggle: led
+            - delay: 150ms

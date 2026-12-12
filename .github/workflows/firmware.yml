@@ -1,0 +1,104 @@
+name: firmware
+
+# Кожна зміна в main: прошивка збирається. Якщо fw_version у svitlo.yaml ще не випускалась —
+# створюється реліз vX.Y.Z, а гілка firmware отримує manifest.json + .bin, звідки датчики
+# дізнаються про нову версію.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firmware-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.espressif
+            .esphome
+          key: esphome-2026.11.1-${{ hashFiles('svitlo.yaml') }}
+          restore-keys: esphome-2026.11.1-
+
+      - name: Install ESPHome
+        run: pip install esphome==2026.11.1
+
+      - name: Check page script
+        run: node --check svitlo-ui.js
+
+      - name: Build setup page
+        run: python portal/build.py
+
+      - name: Compile
+        run: esphome compile svitlo.yaml
+
+      - name: Collect firmware
+        id: fw
+        run: |
+          VER=$(grep -oP 'fw_version:\s*"\K[^"]+' svitlo.yaml)
+          BIN=$(find .esphome/build/svitlo -name firmware.ota.bin | head -1)
+          FACTORY=$(find .esphome/build/svitlo -name firmware.factory.bin | head -1)
+          test -n "$VER" && test -f "$BIN"
+          mkdir -p out/site out/release
+          cp "$BIN" "out/site/svitlo-$VER.ota.bin"
+          cp "$BIN" "out/release/svitlo-$VER.ota.bin"
+          if [ -f "$FACTORY" ]; then cp "$FACTORY" "out/release/svitlo-$VER.factory.bin"; fi
+          MD5=$(md5sum "$BIN" | cut -d' ' -f1)
+          cat > out/site/manifest.json <<JSON
+          {
+            "name": "Світло",
+            "version": "$VER",
+            "builds": [
+              {
+                "chipFamily": "ESP32-C3",
+                "ota": {
+                  "path": "svitlo-$VER.ota.bin",
+                  "md5": "$MD5",
+                  "release_url": "https://github.com/${{ github.repository }}/releases/tag/v$VER"
+                }
+              }
+            ]
+          }
+          JSON
+          python -c "import json;json.load(open('out/site/manifest.json'))"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          if git ls-remote --exit-code --tags origin "refs/tags/v$VER" >/dev/null; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: svitlo-${{ steps.fw.outputs.ver }}
+          path: out/release/
+
+      - name: Release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && steps.fw.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ steps.fw.outputs.ver }}
+        run: |
+          gh release create "v$VER" out/release/* --target "$GITHUB_SHA" --title "Світло $VER" --generate-notes
+          cd out/site
+          git init -q -b firmware
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -q -m "Світло $VER"
+          git push -f "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" firmware
