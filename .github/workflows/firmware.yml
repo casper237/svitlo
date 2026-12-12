@@ -1,6 +1,6 @@
 name: firmware
 
-# Кожна зміна в main: прошивка збирається. Якщо fw_version у svitlo.yaml ще не випускалась —
+# Кожна зміна в main: прошивка збирається. Якщо fw_version у svitlo.yaml ще не випускалась:
 # створюється реліз vX.Y.Z, а гілка firmware отримує manifest.json + .bin, звідки датчики
 # дізнаються про нову версію.
 on:

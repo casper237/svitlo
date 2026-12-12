@@ -9,7 +9,7 @@
 namespace sv {
 
 // ---------- пароль сторінки ----------
-// Порожній пароль — сторінка відкрита. Інакше браузер питає логін admin і цей пароль.
+// Порожній пароль: сторінка відкрита. Інакше браузер питає логін admin і цей пароль.
 inline void web_lock(const std::string &pass) {
   static char buf[40];
   auto *b = esphome::web_server_base::global_web_server_base;
@@ -31,12 +31,12 @@ struct Sched {
   Day d[2];                  // сьогодні, завтра (за версією сервера)
   bool ok = false;
   uint32_t fetched_ms = 0;
-  bool dirty = true;         // налаштування змінились — перечитати
+  bool dirty = true;         // налаштування змінились: перечитати
   bool failed = false;
 };
 inline Sched &sched() { static Sched s; return s; }
 
-// індекс у списку «Графік: регіон» → регіон / оператор Yasno
+// індекс у списку «Графік: регіон» у регіон / оператор Yasno
 inline bool region_ids(const std::string &opt, int &region, int &dso) {
   if (opt.rfind("Київ", 0) == 0) { region = 25; dso = 902; return true; }
   if (opt.find("ДнЕМ") != std::string::npos) { region = 3; dso = 301; return true; }
@@ -59,7 +59,7 @@ inline void parse_day(JsonObject o, Day &d) {
   }
 }
 
-// Відповідь сервера ~30 КБ на всі черги — читаємо потоком і вирізаємо лише свою чергу.
+// Відповідь сервера ~30 КБ на всі черги: читаємо потоком і вирізаємо лише свою чергу.
 inline bool fetch(esphome::http_request::HttpRequestComponent *http, const std::string &region_opt, std::string group) {
   Sched &S = sched();
   S.fetched_ms = millis(); S.dirty = false;
@@ -125,7 +125,7 @@ inline std::string text() {
 
 inline int ymd(const esphome::ESPTime &t) { return t.year * 10000 + t.month * 100 + t.day_of_month; }
 
-// Найближче відключення за графіком. start/end — хвилини від сьогоднішньої півночі (може бути > 1440).
+// Найближче відключення за графіком. start/end: хвилини від сьогоднішньої півночі (може бути > 1440).
 // Повертає false, якщо графіка немає або попереду нічого.
 inline bool next_outage(const esphome::ESPTime &now, int &start, int &end) {
   Sched &S = sched();
@@ -139,7 +139,7 @@ inline bool next_outage(const esphome::ESPTime &now, int &start, int &end) {
     for (int k = 0; k < S.d[i].n; k++) {
       int s = S.d[i].s[k] + off, e = S.d[i].e[k] + off;
       if (e <= cur) continue;
-      // вікно через північ: продовження сьогоднішнього — не окреме відключення
+      // вікно через північ: продовження сьогоднішнього: не окреме відключення
       if (off == 1440 && S.d[i].s[k] == 0 && S.d[0].n > 0 && S.d[0].e[S.d[0].n - 1] == 1440) {
         if (S.d[0].s[S.d[0].n - 1] > cur) continue;      // його вже порахували як сьогоднішнє
       }

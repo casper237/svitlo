@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Світло — підключення</title>
+<title>Світло: підключення</title>
 <style>
 :root{--day:#E6ECF0;--ink:#13212C;--mute:#5B6B78;--line:#C9D3DA;--lamp:#F0A92B;--lamp-hi:#FFD27A;--glow:rgba(240,169,43,.38);--ok:#2E8F62;--bad:#D9474C;
 --disp:"Bahnschrift","DIN Alternate","Roboto Condensed","Arial Narrow",system-ui,sans-serif;--body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace}
@@ -55,7 +55,7 @@ button:focus-visible,.net:focus-visible{outline:3px solid var(--lamp);outline-of
     <div class="card" id="list"><div class="empty"><span class="pulse"></span>Шукаю мережі…</div></div>
     <div class="row"><button class="lnk" type="button" id="other">Моєї мережі немає в списку</button><button class="lnk" type="button" id="rescan">Оновити</button></div>
     <details class="note"><summary>Оновити прошивку</summary>
-      <p style="margin:8px 0">Зараз встановлено версію <b id="ver">—</b>. Wi-Fi, бот і чат збережуться.</p>
+      <p style="margin:8px 0">Зараз встановлено версію <b id="ver">?</b>. Wi-Fi, бот і чат збережуться.</p>
       <form method="POST" action="/update" enctype="multipart/form-data"><input type="file" name="update" id="fw" accept=".bin" style="position:absolute;width:1px;height:1px;opacity:0"><label for="fw" class="lnk" style="display:inline-block;margin-bottom:10px">Обрати файл</label> <span id="fwn" style="font-family:var(--mono)">Файл не обрано</span><button class="go" type="submit" id="fwb" disabled style="opacity:.5">Оновити</button></form>
     </details>
     <p class="note">Датчик бачить лише мережі 2,4 ГГц. Якщо роутер роздає дві мережі (наприклад, з «5G» у назві), оберіть ту, що без «5G».</p>
@@ -64,12 +64,12 @@ button:focus-visible,.net:focus-visible{outline:3px solid var(--lamp);outline-of
   <div id="wait" hidden>
     <h1>Підключаюсь</h1>
     <div class="done">
-      <p style="margin:0"><span class="pulse"></span>Датчик підключається до <b id="w-ssid"></b>. Ця мережа «Svitlo-Setup» за хвилину зникне — так і має бути.</p>
+      <p style="margin:0"><span class="pulse"></span>Датчик підключається до <b id="w-ssid"></b>. Ця мережа «Svitlo-Setup» за хвилину зникне, так і має бути.</p>
       <ol>
         <li>Поверніть телефон на свою домашню Wi-Fi.</li>
         <li>Відкрийте в браузері <a class="addr" id="w-addr" target="_blank" rel="noopener"></a> і налаштуйте Telegram.</li>
       </ol>
-      <p class="note" style="margin:14px 0 0">Якщо «Svitlo-Setup» з'явилась знову за 1–2 хвилини — пароль не підійшов. Підключіться до неї ще раз і введіть пароль уважно.</p>
+      <p class="note" style="margin:14px 0 0">Якщо «Svitlo-Setup» з'явилась знову за 1-2 хвилини, пароль не підійшов. Підключіться до неї ще раз і введіть пароль уважно.</p>
     </div>
   </div>
 </div>
@@ -106,7 +106,7 @@ function choose(el,ssid,lock){
 }
 function load(){
   fetch('/config.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(c){
-    name=c.name||name;$('#ver').textContent=c.ver||'—';$('#dev').textContent='датчик світла · '+name.replace(/^svitlo-?/,'');
+    name=c.name||name;$('#ver').textContent=c.ver||'?';$('#dev').textContent='датчик світла · '+name.replace(/^svitlo-?/,'');
     var seen={},aps=c.aps.slice(1).filter(function(a){if(!a.ssid||seen[a.ssid])return false;return seen[a.ssid]=1}).sort(function(a,b){return b.rssi-a.rssi});
     open=null;render(aps)}).catch(function(){$('#list').innerHTML='<div class="empty">Не вдалося отримати список. Натисніть «Оновити».</div>'})}
 $('#rescan').onclick=function(){$('#list').innerHTML='<div class="empty"><span class="pulse"></span>Шукаю мережі…</div>';setTimeout(load,1500)};
