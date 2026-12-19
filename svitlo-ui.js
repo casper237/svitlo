@@ -10,6 +10,11 @@
     upd: 'update/Оновлення прошивки',
     updOn: 'switch/Перевіряти оновлення',
     updNow: 'button/Перевірити оновлення',
+    quiet: 'switch/Тихі години (quiet)',
+    rem: 'switch/Попередження за графіком (remind)',
+    kb: 'switch/Кнопки в чаті (kb)',
+    qfrom: 'number/Тихо з години (from)',
+    qto: 'number/Тихо до години (to)',
     volt: 'sensor/Напруга живлення',
     base: 'sensor/Звичайний рівень (база)',
     rssi: 'sensor/Сигнал Wi-Fi',
@@ -21,6 +26,18 @@
     ip: 'text_sensor/IP-адреса',
     ver: 'text_sensor/Версія прошивки',
     ssid: 'text_sensor/Мережа Wi-Fi',
+    build: 'text_sensor/Збірка (build)',
+    chip: 'sensor/Температура чипа (chip)',
+    uptime: 'sensor/Час роботи (uptime)',
+    heap: 'sensor/Вільна RAM',
+    naps: 'sensor/Циклів сну (naps)',
+    rst: 'text_sensor/Причина перезапуску (reset)',
+    dl1: 'text_sensor/Журнал розряду 1 (dlog1)',
+    dl2: 'text_sensor/Журнал розряду 2 (dlog2)',
+    dl3: 'text_sensor/Журнал розряду 3 (dlog3)',
+    ev1: 'text_sensor/Журнал подій 1 (ev1)',
+    ev2: 'text_sensor/Журнал подій 2 (ev2)',
+    ev3: 'text_sensor/Журнал подій 3 (ev3)',
     thr: 'number/Поріг просідання',
     token: 'text/Telegram: токен бота',
     chat: 'text/Telegram: Chat ID',
@@ -154,6 +171,8 @@ button.lnk{background:none;border:0;padding:0;font:inherit;font-weight:600;color
 .lamp button.lnk{text-decoration-color:currentColor}
 button:focus-visible,summary:focus-visible,.vh:focus-visible+.pick{outline:3px solid var(--lamp);outline-offset:2px}
 button:disabled{opacity:.45;cursor:default}
+.quiet{align-items:center;gap:10px;margin-top:10px}
+.quiet select{flex:1;min-width:0}
 .chk{display:flex;align-items:center;gap:10px;margin-top:16px;font-weight:600;cursor:pointer}
 .chk input{width:20px;height:20px;accent-color:var(--lamp);flex:none}
 .vh{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
@@ -224,9 +243,25 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
   }
   function signal(r) { return r == null ? '' : r > -60 ? 'сигнал добрий' : r > -72 ? 'сигнал нормальний' : 'сигнал слабкий'; }
 
+  // ---------- значок вкладки ----------
+  var favState = null;
+  function favicon(on) {
+    if (favState === on) return; favState = on;
+    var bolt = "M38 7 15 37h14l-4 20 24-31H35z";
+    var svg = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'>" + (on
+      ? "<defs><radialGradient id='g' cx='78%' cy='12%' r='75%'><stop offset='0' stop-color='#FFE3A6'/><stop offset='.55' stop-color='#F0A92B'/><stop offset='1' stop-color='#E0931A'/></radialGradient></defs>" +
+        "<rect width='64' height='64' rx='15' fill='url(#g)'/><path d='" + bolt + "' fill='#2A1A00'/>"
+      : "<rect width='64' height='64' rx='15' fill='#1E2350'/><rect x='1' y='1' width='62' height='62' rx='14' fill='none' stroke='#3A4080' stroke-width='2'/>" +
+        "<path d='" + bolt + "' fill='none' stroke='#8C93C9' stroke-width='3.5' stroke-linejoin='round'/>") + "</svg>";
+    var l = document.querySelector('link[rel="icon"]');
+    if (!l) { l = document.createElement('link'); l.rel = 'icon'; l.type = 'image/svg+xml'; document.head.appendChild(l); }
+    l.href = 'data:image/svg+xml,' + encodeURIComponent(svg);
+  }
+
   // ---------- розмітка ----------
   function build() {
     document.title = 'Світло';
+    favicon(true);
     var st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
     var m = document.createElement('meta'); m.name = 'viewport'; m.content = 'width=device-width,initial-scale=1'; document.head.appendChild(m);
     document.body.innerHTML = `
@@ -264,13 +299,19 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
             </ol>
             <div class="row"><button id="b-test" type="button">Надіслати тест</button><span class="meta" id="tgstat"></span></div>
             <p class="hint" style="margin:12px 0 0">Напишіть боту <b>/status</b>, і він відповість, чи є світло зараз.</p>
+            <label class="chk"><input type="checkbox" id="i-kb"><span>Кнопки в чаті з ботом</span></label>
+            <p class="hint" style="margin:6px 0 0">Під полем вводу з'являться кнопки «Чи є світло?», «Графік» і «Журнал», щоб не набирати команди.</p>
+            <label class="chk"><input type="checkbox" id="i-quiet"><span>Вночі без звуку</span></label>
+            <div class="row quiet" id="quiet-row" hidden><span>з</span><select id="i-qfrom" aria-label="Тихо з"></select><span>до</span><select id="i-qto" aria-label="Тихо до"></select></div>
+            <p class="hint" id="quiet-hint" style="margin:10px 0 0" hidden>У ці години повідомлення приходять як завжди, але телефон не дзвенить і не вібрує.</p>
           </div>
         </details>
 
         <details class="sec" id="d-sch">
           <summary><span class="t">Графік відключень</span><span class="v" id="v-sch"></span></summary>
           <div class="body">
-            <p class="hint">Датчик попередить у Telegram за 30 хвилин до відключення за графіком. Є для Києва та Дніпра (дані Yasno).</p>
+            <p class="hint">Графік відключень для вашої черги. Є для Києва, Дніпра і Запоріжжя.</p>
+            <label class="chk" style="margin-bottom:12px"><input type="checkbox" id="i-rem"><span>Попереджати в Telegram за 30 хвилин до відключення</span></label>
             <form id="f-sch">
               <select id="i-region" aria-label="Регіон"></select>
               <div class="row" id="grp-row"><input type="text" class="mono" id="i-group" maxlength="8" inputmode="decimal" placeholder="Ваша черга, наприклад 2.1" autocomplete="off" aria-label="Номер черги"><button type="submit">Зберегти</button></div>
@@ -292,14 +333,16 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
           <div class="body" id="pass-body"></div>
         </details>
 
-        <details class="sec" id="d-sens">
-          <summary><span class="t">Чутливість і стан датчика</span><span class="v" id="v-sens"></span></summary>
+        <details class="sec" id="d-sens" hidden>
+          <summary><span class="t">Інженерне</span><span class="v" id="v-sens"></span></summary>
           <div class="body">
             <p class="hint">Наскільки має впасти напруга живлення, щоб датчик вирішив, що світла немає. Менше значення: реагує швидше, але може спрацювати від стрибка напруги.</p>
             <div class="range"><input type="range" id="i-thr" min="0.05" max="1" step="0.05" aria-label="Чутливість"><output id="o-thr">0.20 В</output></div>
             <svg class="chart" id="chart" viewBox="0 0 300 90" aria-hidden="true"></svg>
             <p class="meta" style="margin:2px 0 0">Напруга живлення за останні 10 хвилин</p>
             <dl id="diag"></dl>
+            <div class="row" style="margin-top:14px"><button type="button" id="b-log">Завантажити журнал</button><button type="button" id="b-logs" hidden>Поділитися</button></div>
+            <p class="hint" style="margin:8px 0 0">Файл із показниками датчика та журналами, щоб надіслати розробнику. Токена бота, чату, пароля, назви мережі та місця в ньому немає.</p>
           </div>
         </details>
 
@@ -368,6 +411,23 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     thr.onchange = function () { post(N.thr, 'set', thr.value).then(function () { editing.thr = false; toast('Чутливість збережено'); }, noAnswer); };
     $('#d-sens').addEventListener('toggle', schedule);
 
+    var hrs = ''; for (var hh = 0; hh < 24; hh++) hrs += '<option value="' + hh + '">' + (hh < 10 ? '0' : '') + hh + ':00</option>';
+    $('#i-qfrom').innerHTML = hrs; $('#i-qto').innerHTML = hrs;
+    $('#i-kb').onchange = function () {
+      var on = this.checked;
+      post(N.kb, on ? 'turn_on' : 'turn_off').then(function () { toast(on ? 'Кнопки увімкнено' : 'Кнопки прибрано'); }, noAnswer);
+    };
+    $('#i-rem').onchange = function () {
+      var on = this.checked;
+      post(N.rem, on ? 'turn_on' : 'turn_off').then(function () { toast(on ? 'Попереджатиму за 30 хвилин' : 'Попередження вимкнено'); }, noAnswer);
+    };
+    $('#i-quiet').onchange = function () {
+      var on = this.checked;
+      post(N.quiet, on ? 'turn_on' : 'turn_off').then(function () { toast(on ? 'Вночі повідомлення будуть без звуку' : 'Повідомлення завжди зі звуком'); }, noAnswer);
+    };
+    $('#i-qfrom').onchange = function () { post(N.qfrom, 'set', this.value).then(function () { toast('Тихі години збережено'); }, noAnswer); };
+    $('#i-qto').onchange = function () { post(N.qto, 'set', this.value).then(function () { toast('Тихі години збережено'); }, noAnswer); };
+
     $('#i-upd').onchange = function () {
       var on = this.checked;
       post(N.updOn, on ? 'turn_on' : 'turn_off').then(function () { toast(on ? 'Перевірку оновлень увімкнено' : 'Перевірку оновлень вимкнено'); }, noAnswer);
@@ -402,6 +462,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     var r = $('#i-region'), off = r.value === 'Вимкнено' || !r.value, h = $('#grp-hint');
     $('#grp-row').hidden = off; h.hidden = off;
     var site = r.value.indexOf('Київ') === 0 ? 'https://www.dtek-kem.com.ua/ua/shutdowns' : r.value.indexOf('ДнЕМ') > 0 ? 'https://www.dtek-dnem.com.ua/ua/shutdowns' : '';
+    if (r.value.indexOf('Запоріжжя') === 0) { setHTML(h, 'Де взяти номер черги: на <a class="lnk" href="https://www.zoe.com.ua/outage/" target="_blank" rel="noopener">сайті Запоріжжяобленерго</a> натисніть «Дізнатися свою чергу» і введіть адресу. Номер виглядає як 3.2.'); return; }
     setHTML(h, site
       ? 'Де взяти номер черги: відкрийте <a class="lnk" href="' + site + '" target="_blank" rel="noopener">сайт ДТЕК</a>, введіть свою вулицю і будинок. Під адресою буде напис «Черга» з номером, наприклад 12.1.'
       : 'Номер черги шукайте за своєю адресою на сайті вашого постачальника електроенергії.');
@@ -501,10 +562,13 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
       setText($('#sub'), since > 0 ? 'з ' + hhmm(since) + ' · ' + dur(now - since) : on ? 'Датчик стежить' : 'Датчик працює від запасу');
     }
     var place = str(N.place) || 'Дім';
-    document.title = armed ? (on ? '💡 Світло є' : '🌑 Світла немає') + ' · ' + place : 'Світло';
+    document.title = armed ? (on ? 'Світло є' : 'Світла немає') + ' · ' + place : 'Світло';
+    favicon(!armed || on);
     setText($('#place'), place); setText($('#ex-place'), place); setText($('#v-place'), place);
     if (!editing.place) $('#i-place').value = place;
 
+    var eng = S[N.build] !== undefined;          // інженерна збірка: показники датчика і чутливість
+    $('#d-sens').hidden = !eng;
     if (!editing.thr && thr != null) { $('#i-thr').value = thr; $('#o-thr').textContent = thr.toFixed(2) + ' В'; }
     setHTML($('#v-sens'), !known ? '' : armed ? '<span class="dot"></span>стежить' : '<span class="dot ' + (late ? 'off' : 'warn') + '"></span>' + (late ? 'не бачить живлення' : 'готується'));
     setHTML($('#diag'),
@@ -513,7 +577,10 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
       '<dt>Спрацює нижче</dt><dd>' + (armed && thr != null ? (base - thr).toFixed(2) + ' В' : 'немає') + '</dd>' +
       '<dt>Wi-Fi</dt><dd>' + esc(str(N.ssid)) + ' · ' + (num(N.rssi) == null ? '?' : num(N.rssi) + ' дБм') + '</dd>' +
       '<dt>Адреса сторінки</dt><dd>' + esc(str(N.ip)) + '</dd>' +
-      '<dt>Чат Telegram</dt><dd>' + (esc(str(N.chat)) || 'немає') + '</dd>');
+      '<dt>Чат Telegram</dt><dd>' + (esc(str(N.chat)) || 'немає') + '</dd>' +
+      '<dt>Температура чипа</dt><dd>' + (num(N.chip) == null ? '?' : num(N.chip).toFixed(1) + ' °C') + '</dd>' +
+      '<dt>Працює без перезапуску</dt><dd>' + (num(N.uptime) == null ? '?' : dur(num(N.uptime))) + '</dd>' +
+      '<dt>Вільна пам\'ять</dt><dd>' + (num(N.heap) == null ? '?' : Math.round(num(N.heap) / 1024) + ' КБ') + '</dd>');
     if ($('#d-sens').open) drawChart(armed ? base - (thr || 0.2) : null);
   }
 
@@ -615,13 +682,24 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
   }
 
   var installing = 0, instFrom = '', checking = 0, relUrl = '', relAsked = false;
+  // чи версія a новіша за b (порівнюємо числа через крапку)
+  function newerVer(a, b) {
+    var x = String(a || '').split('.'), y = String(b || '').split('.');
+    for (var i = 0; i < Math.max(x.length, y.length); i++) {
+      var p = parseInt(x[i], 10) || 0, q = parseInt(y[i], 10) || 0;
+      if (p !== q) return p > q;
+    }
+    return false;
+  }
+
   function renderUpdate() {
     var ver = str(N.ver), u = S[N.upd] || {}, on = val(N.updOn);
     var st = String(u.state || ''), latest = String(u.value || '');
-    var avail = on !== false && st === 'UPDATE AVAILABLE' && latest && latest !== ver;
+    var newer = newerVer(latest, ver);
+    var avail = on !== false && st === 'UPDATE AVAILABLE' && latest && newer;
     if (installing && ver && ver !== instFrom) installing = 0;      // версія змінилась: оновлення завершено
     var busy = st === 'INSTALLING' || Date.now() - installing < 180000;
-    setText($('#v-fw'), busy ? 'оновлюється…' : avail ? 'є версія ' + latest : ver ? 'версія ' + ver : '');
+    setText($('#v-fw'), busy ? 'оновлюється…' : avail ? 'є версія ' + latest : ver ? 'версія ' + ver + (S[N.build] !== undefined ? ' · інженерна' : '') : '');
     var cb = $('#i-upd'); if (on !== undefined && document.activeElement !== cb) cb.checked = on === true;
     var body = $('#upd-body');
     var isChecking = Date.now() - checking < 8000;
@@ -641,12 +719,23 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
         }, noAnswer);
       };
     } else {
-      body.innerHTML = '<p class="hint" style="margin:0">У вас версія <b>' + esc(ver || '?') + '</b>' + (st === 'NO UPDATE' ? ', вона найновіша.' : '.') +
+      body.innerHTML = '<p class="hint" style="margin:0">У вас версія <b>' + esc(ver || '?') + '</b>' + (st === 'NO UPDATE' || (latest && !newer) ? ', вона найновіша.' : '.') +
         ' <button class="lnk" type="button" id="a-updnow"' + (isChecking ? ' disabled' : '') + '>' + (isChecking ? 'Перевіряю…' : 'Перевірити зараз') + '</button></p>';
       $('#a-updnow').onclick = function () {
         post(N.updNow, 'press').then(function () { checking = Date.now(); schedule(); setTimeout(schedule, 8200); }, noAnswer);
       };
     }
+  }
+
+  function renderQuiet() {
+    var on = val(N.quiet), a = num(N.qfrom), b = num(N.qto), act = document.activeElement;
+    var cb = $('#i-quiet'); if (on !== undefined && act !== cb) cb.checked = on === true;
+    var f = $('#i-qfrom'), t = $('#i-qto');
+    if (a != null && act !== f) f.value = String(Math.round(a));
+    if (b != null && act !== t) t.value = String(Math.round(b));
+    $('#quiet-row').hidden = $('#quiet-hint').hidden = !cb.checked;
+    var rm = val(N.rem), rc = $('#i-rem'); if (rm !== undefined && act !== rc) rc.checked = rm === true;
+    var kb = val(N.kb), kc = $('#i-kb'); if (kb !== undefined && act !== kc) kc.checked = kb === true;
   }
 
   function renderPass() {
@@ -695,7 +784,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
   }
 
   function render() {
-    renderStatus(); renderPlan(); renderJournal(); renderSteps(); renderSchedForm(); renderPass(); renderUpdate();
+    renderStatus(); renderPlan(); renderJournal(); renderSteps(); renderSchedForm(); renderPass(); renderUpdate(); renderQuiet();
     $('#dot').className = 'dot' + (online ? '' : ' off');
     setText($('#linktxt'), online ? 'на зв\'язку' : 'немає зв\'язку з датчиком');
   }
@@ -726,6 +815,60 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
   var pending = false;
   function schedule() { if (!pending) { pending = true; requestAnimationFrame(function () { pending = false; render(); }); } }
 
-  function start() { build(); render(); connect(); setInterval(schedule, 20000); }
+  // ---------- журнал для розробника (інженерна збірка) ----------
+  // Лише показники й журнали. Токен, чат, пароль, назва мережі, адреса і назва місця сюди не потрапляють.
+  function logText() {
+    var L = [], add = function (k, v) { L.push(k + ': ' + (v == null || v === '' ? '-' : v)); };
+    var now = new Date(), pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    L.push('SVITLO LOG');
+    add('created', now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds()));
+    add('version', str(N.ver)); add('build', str(N.build));
+    add('voltage_v', num(N.volt)); add('baseline_v', num(N.base)); add('threshold_v', num(N.thr));
+    add('rssi_dbm', num(N.rssi)); add('uptime_s', num(N.uptime)); add('chip_c', num(N.chip)); add('free_ram', num(N.heap));
+    add('reset_reason', str(N.rst)); add('sleep_cycles', num(N.naps)); add('state_since_unix', num(N.since));
+    add('telegram', str(N.tg)); add('last_outage', str(N.last)); add('schedule_region', str(N.region)); add('schedule_group', str(N.group));
+    L.push('', '[events: time | event | volts | wifi dBm | chip C | uptime s]');
+    var EV = { B: 'start', L: 'POWER LOST', R: 'POWER BACK', A: 'watching', W: 'wifi up', D: 'wifi down', S: 'sleep', U: 'woke after sleeps', T: 'hourly' };
+    var RR = { 1: 'power on', 3: 'restart', 4: 'crash', 5: 'watchdog', 6: 'watchdog', 7: 'watchdog', 8: 'sleep', 9: 'brownout', 11: 'usb' };
+    var ev = (str(N.ev1) + str(N.ev2) + str(N.ev3)).split(';').filter(Boolean);
+    ev.forEach(function (x) {
+      var f = x.split(','), t = +f[0], d = new Date(t * 1000);
+      var when = t ? d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes()) + ':' + pad(d.getSeconds()) : 'time unknown      ';
+      var name = EV[f[1]] || f[1];
+      if (f[1] === 'B') name += ' (' + (RR[f[6]] || 'reason ' + f[6]) + ')';
+      if (f[1] === 'U') name += ' (' + f[6] + ')';
+      L.push(when + ' | ' + name + ' | ' + (+f[2] ? (f[2] / 1000).toFixed(2) : '-') + ' | ' + (+f[3] ? f[3] : '-') + ' | ' + (+f[4] ? f[4] : '-') + ' | ' + f[5]);
+    });
+    if (!ev.length) L.push('-');
+    L.push('', '[outage journal]', str(N.jrn) || '-');
+    L.push('', '[discharge log: seconds since outage, millivolts, awake x10 ms]');
+    var d = (str(N.dl1) + str(N.dl2) + str(N.dl3)).split(';').filter(Boolean);
+    L.push(d.length ? d.join('\n') : '-');
+    L.push('', '[voltage trace from this page: seconds ago, volts]');
+    var t0 = Date.now(), step = Math.max(1, Math.ceil(trace.length / 300));
+    for (var i = 0; i < trace.length; i += step) L.push(Math.round((t0 - trace[i].t) / 1000) + ',' + trace[i].v.toFixed(3));
+    if (!trace.length) L.push('-');
+    return L.join('\r\n') + '\r\n';
+  }
+  function logName() {
+    var n = new Date(), pad = function (x) { return (x < 10 ? '0' : '') + x; };
+    return 'svitlo-log-' + n.getFullYear() + pad(n.getMonth() + 1) + pad(n.getDate()) + '-' + pad(n.getHours()) + pad(n.getMinutes()) + '.txt';
+  }
+  function logFile() { try { return new File([logText()], logName(), { type: "text/plain" }); } catch (e) { return null; } }
+  function logInit() {
+    $('#b-log').onclick = function () {
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([logText()], { type: "text/plain" })); a.download = logName();
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function () { URL.revokeObjectURL(a.href); }, 5000);
+    };
+    var f = logFile();
+    if (f && navigator.canShare && navigator.canShare({ files: [f] })) {
+      $('#b-logs').hidden = false;
+      $('#b-logs').onclick = function () { navigator.share({ files: [logFile()], title: logName() }).catch(function () {}); };
+    }
+  }
+
+  function start() { build(); render(); logInit(); connect(); setInterval(schedule, 20000); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();

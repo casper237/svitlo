@@ -12,13 +12,17 @@
 
 substitutions:
   ap_name: "Svitlo-Setup"
-  fw_version: "1.3.5"        # версія прошивки: збільшувати перед кожним випуском
+  fw_version: "1.4.0"        # версія прошивки: збільшувати перед кожним випуском
+  fw_manifest: "manifest.json"   # файл, з якого датчик дізнається про нові версії
+  fw_branch: "firmware"          # гілка на GitHub, де лежить цей файл і прошивка
+  wifi_min_v: "4.3f"             # нижче цієї напруги на старті Wi-Fi не вмикаємо (іоністор сідає або заряджається)
 
 esphome:
   name: svitlo
   friendly_name: Світло
   name_add_mac_suffix: true
   includes:
+    - svitlo_core.h
     - svitlo.h
   project:
     name: "svitlo.sensor"
@@ -27,6 +31,20 @@ esphome:
     - priority: 600            # до запуску вебсервера: застосувати пароль сторінки (або зняти, якщо не задано)
       then:
         - lambda: 'sv::web_lock(id(web_pass).state);'
+    # Запуск на низькій напрузі: це іоністор сідає або ще не зарядився, а не зламана прошивка.
+    # Тоді Wi-Fi не вмикаємо (його старт бере великий струм і знову валить живлення) і запуск
+    # не рахуємо безпечному режиму. Wi-Fi увімкне датчик напруги, коли живлення буде в нормі.
+    # Пріоритет 500: АЦП уже готовий, Wi-Fi (250) ще не стартував. У безпечному режимі цей код
+    # не виконується, тож там Wi-Fi вмикається як завжди.
+    - priority: 500
+      then:
+        - lambda: |-
+            float v = id(vbus).sample() * 3.0f;
+            if (!std::isnan(v) && v < ${wifi_min_v}) {
+              wifi::global_wifi_component->set_enable_on_boot(false);
+              id(safe_mode_comp)->mark_successful();
+              ESP_LOGW("svitlo", "Запуск на низькій напрузі %.2f V: Wi-Fi чекає на нормальне живлення", v);
+            }
     - priority: -100
       then:
         - lambda: 'id(armed) = false; id(stable_cnt) = 0;'
@@ -37,6 +55,8 @@ esp32:
   board: esp32-c3-devkitm-1
   framework:
     type: esp-idf
+    advanced:
+      use_full_certificate_bundle: true   # сайт Запоріжжяобленерго підписаний центром, якого немає в скороченому списку
 
 preferences:
   flash_write_interval: 1s     # час зникнення світла пишемо у флеш одразу: живлення ось-ось зникне
@@ -53,13 +73,20 @@ ota:
   - platform: http_request     # оновлення з GitHub за кнопкою на сторінці
     id: ota_http
 
+# Безпечний режим: після 10 невдалих запусків поспіль плата стартує лише з Wi-Fi і оновленням.
+# Коли іоністор сідає (~3.6 В), супервізор перезапускає плату по колу; такі запуски не рахуємо
+# (див. on_boot, пріоритет 500), інакше після кожного довгого відключення був би безпечний режим.
+safe_mode:
+  id: safe_mode_comp
+  reboot_timeout: 30s
+
 # Нові версії з GitHub. Датчик лише ДІЗНАЄТЬСЯ про них (раз на 12 год, якщо увімкнено перемикач
 # «Перевіряти оновлення»); встановлення: тільки після натискання «Оновити» на сторінці.
 update:
   - platform: http_request
     name: "Оновлення прошивки"
     id: fw_update
-    source: https://raw.githubusercontent.com/casper237/svitlo/firmware/manifest.json
+    source: https://raw.githubusercontent.com/casper237/svitlo/${fw_branch}/${fw_manifest}
     update_interval: never
 
 switch:
@@ -72,6 +99,41 @@ switch:
     icon: mdi:update
     on_turn_on:
       - component.update: fw_update
+  - platform: template
+    name: "Тихі години (quiet)"
+    id: quiet_on
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+    icon: mdi:bell-sleep
+  - platform: template
+    name: "Попередження за графіком (remind)"   # за 30 хв до відключення за графіком
+    id: sch_remind
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+    icon: mdi:alarm
+  - platform: template
+    name: "Кнопки в чаті (kb)"
+    id: tg_kb
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+    icon: mdi:keyboard-outline
+    on_turn_on:
+      - lambda: 'id(cmds_done) = false;'
+      - if:
+          condition:
+            lambda: 'return millis() > 20000;'     # під час запуску стан лише відновлюється
+          then:
+            - script.execute: { id: tg_send, msg: "Кнопки під полем вводу увімкнено.", kind: 0 }
+    on_turn_off:
+      - lambda: 'id(cmds_done) = false;'
+      - if:
+          condition:
+            lambda: 'return millis() > 20000;'
+          then:
+            - script.execute: { id: tg_send, msg: "Кнопки прибрано. Команда /status працює як і раніше.", kind: 0 }
 
 wifi:
   output_power: 8.5dB          # у SuperMini слабка антена: на повній потужності Wi-Fi часто не тримається
@@ -161,12 +223,16 @@ globals:
   - id: tg_tick
     type: int
     initial_value: '0'
+  - id: cmds_done              # меню команд бота вже оновлено після запуску
+    type: bool
+    initial_value: 'false'
   - id: remind_key             # про яке відключення за графіком уже попередили (пам'ятаємо і після перезапуску)
     type: int
     restore_value: true
     initial_value: '-1'
-  - id: change_ts              # коли змінився стан (для сторінки: «з 14:32»)
+  - id: change_ts              # коли змінився стан (для сторінки: «з 14:32»); пам'ятаємо і після перезапуску
     type: int
+    restore_value: true
     initial_value: '0'
 
 text:
@@ -190,6 +256,8 @@ text:
     max_length: 64
     entity_category: config
     icon: mdi:key
+    on_value:
+      - lambda: 'id(cmds_done) = false;'
   - platform: template
     name: "Telegram: Chat ID"
     id: tg_chat
@@ -235,6 +303,7 @@ select:
       - "Київ · ДТЕК Київські електромережі"
       - "Дніпро · ДнЕМ"
       - "Дніпро · ЦЕК"
+      - "Запоріжжя · Запоріжжяобленерго"
     initial_option: "Вимкнено"
     on_value:
       - lambda: 'sv::sched().dirty = true;'
@@ -248,6 +317,28 @@ number:
     max_value: 1.0
     step: 0.05
     initial_value: 0.2
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    mode: box
+  - platform: template
+    name: "Тихо з години (from)"
+    id: quiet_from
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 23
+    optimistic: true
+    restore_value: true
+    entity_category: config
+    mode: box
+  - platform: template
+    name: "Тихо до години (to)"
+    id: quiet_to
+    min_value: 0
+    max_value: 23
+    step: 1
+    initial_value: 7
     optimistic: true
     restore_value: true
     entity_category: config
@@ -266,6 +357,24 @@ sensor:
     on_value:
       - lambda: |-
           float v = x;
+          // Wi-Fi вимкнули на старті через низьку напругу: вмикаємо, щойно живлення в нормі
+          // (1 с поспіль вище порогу) або коли напруга 30+ с не падає (слабка зарядка).
+          if (wifi::global_wifi_component->is_disabled()) {
+            static uint8_t ok_n = 0;
+            static float v_ref = NAN;
+            static uint32_t t_ref = 0;
+            uint32_t now = millis();
+            bool go = false;
+            if (v >= ${wifi_min_v}) { if (++ok_n >= 4) go = true; } else ok_n = 0;
+            if (now - t_ref >= 10000) {
+              if (now > 30000 && !std::isnan(v_ref) && v >= 3.8f && v >= v_ref - 0.05f) go = true;
+              v_ref = v; t_ref = now;
+            }
+            if (go) {
+              ESP_LOGI("svitlo", "Живлення %.2f V: вмикаю Wi-Fi", v);
+              wifi::global_wifi_component->enable();
+            }
+          }
           if (!id(armed)) {
             // чекаємо, поки іоністор зарядиться і напруга стане рівною
             if (v > 4.3 && fabsf(v - id(last_v)) < 0.03f) id(stable_cnt)++; else id(stable_cnt) = 0;
@@ -275,7 +384,8 @@ sensor:
               id(baseline) = v;
               id(power_on) = true;
               if (id(lost_ts) != 0) id(boot_restore_pending) = true;
-              { auto t = id(sntp_time).now(); id(change_ts) = t.is_valid() ? (int) t.timestamp : 0; }
+              // звичайний перезапуск при світлі: час «світло є з …» лишається старим
+              if (id(lost_ts) != 0 || id(change_ts) == 0) { auto t = id(sntp_time).now(); id(change_ts) = t.is_valid() ? (int) t.timestamp : 0; }
               ESP_LOGI("svitlo", "Стежу. Звичайний рівень %.2f V", v);
             }
             return;
@@ -484,9 +594,12 @@ interval:
                                "/getUpdates?limit=1&timeout=0&allowed_updates=%5B%22message%22%5D&offset=" + off;
                       capture_response: true
                       max_response_buffer_size: 4096
+                      collect_headers:
+                        - date                 # звідси беремо час, поки SNTP ще не відповів
                       on_response:
                         then:
                           - lambda: |-
+                              sv::time_from_http(response->get_response_header("date"));
                               if (response->status_code != 200) {
                                 ESP_LOGW("svitlo", "getUpdates: HTTP %d (перевірте токен)", response->status_code);
                                 id(tg_status).publish_state(response->status_code == 401 || response->status_code == 404
@@ -526,7 +639,36 @@ interval:
                                 return;
                               }
                               if (!was_synced || uid == 0 || to_string(chat) != bound) return;
-                              if (text.rfind("/status", 0) == 0) id(tg_stat).execute();
+                              if (text.rfind("/status", 0) == 0 || text.find("Чи є світло") != std::string::npos) id(tg_stat).execute();
+                              else if (text.rfind("/grafik", 0) == 0 || text.find("Графік") != std::string::npos) id(tg_plan).execute();
+                              else if (text.rfind("/journal", 0) == 0 || text.find("Журнал") != std::string::npos) id(tg_jrn).execute();
+
+  # меню команд бота: оновлюємо після запуску, після зміни токена і після перемикання «Кнопки в чаті»
+  - interval: 20s
+    startup_delay: 40s
+    then:
+      - if:
+          condition:
+            lambda: 'return !id(cmds_done) && id(tg_token).state.size() > 20 && id(power_on) && network::is_connected();'
+          then:
+            - http_request.post:
+                url: !lambda 'return "https://api.telegram.org/bot" + id(tg_token).state + (id(tg_kb).state ? "/setMyCommands" : "/deleteMyCommands");'
+                request_headers:
+                  Content-Type: application/json
+                json: |-
+                  if (id(tg_kb).state) {
+                    JsonArray a = root["commands"].to<JsonArray>();
+                    JsonObject c1 = a.add<JsonObject>(); c1["command"] = "status";  c1["description"] = "Чи є світло зараз";
+                    JsonObject c2 = a.add<JsonObject>(); c2["command"] = "grafik";  c2["description"] = "Відключення за графіком";
+                    JsonObject c3 = a.add<JsonObject>(); c3["command"] = "journal"; c3["description"] = "Останні відключення";
+                  } else {
+                    root["scope"]["type"] = "default";
+                  }
+                on_response:
+                  then:
+                    - lambda: |-
+                        ESP_LOGI("svitlo", "Меню команд: HTTP %d", response->status_code);
+                        if (response->status_code == 200 || response->status_code == 401 || response->status_code == 404) id(cmds_done) = true;
 
   # Графік відключень: перечитуємо раз на 15 хв (після помилки: за 2 хв), попереджаємо за 30 хв.
   - interval: 30s
@@ -542,7 +684,11 @@ interval:
           if (!now.is_valid() || !id(power_on) || !network::is_connected()) return;
           uint32_t age = millis() - S.fetched_ms;
           if (S.dirty || S.fetched_ms == 0 || age > (S.ok ? 900000u : 120000u)) {
-            sv::fetch(id(http_cli), id(sch_region).current_option(), id(sch_group).state);
+            // поки качаємо графік, звичайний опит напруги стоїть: міряємо самі й кидаємо, якщо світло зникло
+            sv::fetch(id(http_cli), id(sch_region).current_option(), id(sch_group).state, now, []() {
+              float v = id(vbus).sample() * 3.0f;
+              return !std::isnan(v) && v < id(baseline) - id(drop_thr).state;
+            });
             std::string t = sv::text();
             if (id(sched_txt).state != t) id(sched_txt).publish_state(t);
           }
@@ -550,7 +696,7 @@ interval:
           if (sv::next_outage(now, st, en)) {
             int cur = now.hour * 60 + now.minute, left = st - cur;
             int key = now.day_of_year * 1440 + st;
-            if (left > 0 && left <= 30 && key != id(remind_key)) {
+            if (id(sch_remind).state && left > 0 && left <= 30 && key != id(remind_key)) {
               id(remind_key) = key;
               id(tg_send).execute("⏰ " + std::string(id(place).state.empty() ? "Дім" : id(place).state) +
                                   ": за графіком о " + sv::hm(st) + " вимкнуть світло (до " + sv::hm(en) + ").", 0);
@@ -592,6 +738,23 @@ script:
                 json: |-
                   root["chat_id"] = id(tg_chat).state;
                   root["text"] = msg;
+                  if (id(tg_kb).state) {             // кнопки під полем вводу
+                    JsonObject mk = root["reply_markup"].to<JsonObject>();
+                    mk["resize_keyboard"] = true;
+                    mk["is_persistent"] = true;
+                    JsonArray rows = mk["keyboard"].to<JsonArray>();
+                    rows.add<JsonArray>().add("💡 Чи є світло?");
+                    JsonArray r2 = rows.add<JsonArray>();
+                    r2.add("📅 Графік");
+                    r2.add("📋 Журнал");
+                  } else {
+                    root["reply_markup"]["remove_keyboard"] = true;
+                  }
+                  if (id(quiet_on).state) {          // тихі години: повідомлення приходить без звуку
+                    auto qt = id(sntp_time).now();
+                    if (qt.is_valid() && sv::quiet_hour(qt.hour, (int) id(quiet_from).state, (int) id(quiet_to).state))
+                      root["disable_notification"] = true;
+                  }
                 on_response:
                   then:
                     - lambda: |-
@@ -653,10 +816,10 @@ script:
       - script.execute:
           id: tg_send
           msg: !lambda |-
-            char buf[96];
-            snprintf(buf, sizeof(buf), "%.2f V (звичайно %.2f V)", id(vbus).state, id(baseline));
-            return "✅ " + std::string(id(place).state.empty() ? "Дім" : id(place).state) + ": датчик на зв'язку. Світло " +
-                   std::string(id(power_on) ? "є" : "НЕМАЄ") + ", " + buf + ".\nСторінка датчика: http://" + id(ip_txt).state;
+            std::string m = "✅ " + std::string(id(place).state.empty() ? "Дім" : id(place).state) + ": це тестове повідомлення, сповіщення працюють.";
+            if (!id(armed)) m += "\nДатчик поки не бачить живлення. Перевірте зарядку і кабель.";
+            else m += std::string("\nСвітло зараз ") + (id(power_on) ? "є." : "немає.");
+            return m + "\nСторінка датчика: http://" + id(ip_txt).state;
           kind: 0
 
   - id: tg_stat                # відповідь на /status
@@ -672,7 +835,7 @@ script:
               m = (id(power_on) ? "💡 " + pl + ": світло є" : "🌑 " + pl + ": світла немає");
               if (id(change_ts) > 0 && t.is_valid()) {
                 auto since = ESPTime::from_epoch_local(id(change_ts));
-                m += " з " + since.strftime("%H:%M") + " (" + sv::dur_text((int) t.timestamp - id(change_ts)) + ")";
+                m += " з " + since.strftime("%H:%M") + ", вже " + sv::dur_text((int) t.timestamp - id(change_ts));
               }
               m += ".";
             }
@@ -686,6 +849,22 @@ script:
             }
             if (!id(last_outage).state.empty()) m += "\nОстаннє відключення: " + id(last_outage).state + ".";
             return m;
+          kind: 0
+
+  - id: tg_plan                # кнопка «Графік»
+    then:
+      - script.execute:
+          id: tg_send
+          msg: !lambda |-
+            bool en = id(sch_region).current_option() != "Вимкнено" && !id(sch_group).state.empty();
+            return sv::sched_message(id(sntp_time).now(), std::string(id(place).state.empty() ? "Дім" : id(place).state), en, id(ip_txt).state);
+          kind: 0
+
+  - id: tg_jrn                 # кнопка «Журнал»
+    then:
+      - script.execute:
+          id: tg_send
+          msg: !lambda 'return sv::journal_message(id(jr), std::string(id(place).state.empty() ? "Дім" : id(place).state));'
           kind: 0
 
   - id: tg_hello

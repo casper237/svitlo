@@ -12,6 +12,12 @@ namespace esphome::captive_portal {
 
 ESPHOME_LOG_TAG(TAG, "captive_portal");
 
+// Сторінка в системному вікні «вхід у мережу» (iPhone, iPad, Mac) викликає /release. Після цього
+// перевірочним запитам телефону відповідаємо «вхід виконано»: тільки тоді посилання з того вікна
+// відкриваються у звичайному браузері. Перевірено на iPhone, iOS 18.7.
+static bool released = false;
+static bool confirmed = false;  // телефон уже отримав від нас «вхід виконано»
+
 void CaptivePortal::handle_config(AsyncWebServerRequest *request) {
   AsyncResponseStream *stream = request->beginResponseStream(ESPHOME_F("application/json"));
   stream->addHeader(ESPHOME_F("cache-control"), ESPHOME_F("public, max-age=0, must-revalidate"));
@@ -25,7 +31,7 @@ void CaptivePortal::handle_config(AsyncWebServerRequest *request) {
   stream->print(ESPHOME_F("\",\"aps\":[{}"));
 #else
 #ifdef ESPHOME_PROJECT_VERSION
-  stream->printf(R"({"mac":"%s","name":"%s","ver":"%s","aps":[{})", mac_str, App.get_name().c_str(), ESPHOME_PROJECT_VERSION);
+  stream->printf(R"({"mac":"%s","name":"%s","ver":"%s","rel":%d,"aps":[{})", mac_str, App.get_name().c_str(), ESPHOME_PROJECT_VERSION, confirmed ? 2 : released ? 1 : 0);
 #else
   stream->printf(R"({"mac":"%s","name":"%s","aps":[{})", mac_str, App.get_name().c_str());
 #endif
@@ -87,6 +93,8 @@ void CaptivePortal::start() {
   // Each start takes a web server reference that end() returns once
   if (this->active_)
     return;
+  released = false;
+  confirmed = false;  // нове підключення до «Svitlo-Setup» знову має показати вікно входу
   this->base_->init();
   if (!this->initialized_) {
     this->base_->add_handler_without_auth(this);
@@ -116,6 +124,26 @@ void CaptivePortal::handleRequest(AsyncWebServerRequest *req) {
   } else if (url == ESPHOME_F("/wifisave")) {
     this->handle_wifisave(req);
     return;
+  }
+
+  if (url == ESPHOME_F("/release")) {
+    released = true;
+    req->send(200, ESPHOME_F("text/plain"), ESPHOME_F("ok"));
+    return;
+  }
+  if (url == ESPHOME_F("/rel")) {  // легкий запит стану для сторінки
+    req->send(200, ESPHOME_F("text/plain"), confirmed ? "2" : released ? "1" : "0");
+    return;
+  }
+  if (released) {
+    char ua[96] = {0};
+    req->get_header_to("User-Agent", ua);
+    if (strstr(ua, "CaptiveNetworkSupport") != nullptr) {
+      confirmed = true;
+      req->send(200, ESPHOME_F("text/html"),
+                ESPHOME_F("<HTML><HEAD><TITLE>Success</TITLE></HEAD><BODY>Success</BODY></HTML>"));
+      return;
+    }
   }
 
   // All other requests get the captive portal page

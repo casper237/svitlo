@@ -41,11 +41,21 @@ jobs:
       - name: Check page script
         run: node --check svitlo-ui.js
 
+      # Тести йдуть до збірки: якщо логіка зламана, прошивка не збирається і реліз не виходить.
+      - name: Tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -I. tests/test_core.cpp -o test_core
+          ./test_core tests/data
+          node tests/test_ui.mjs
+
       - name: Build setup page
         run: python portal/build.py
 
       - name: Compile
         run: esphome compile svitlo.yaml
+
+      - name: Check storage keys
+        run: python tests/check_keys.py
 
       - name: Collect firmware
         id: fw

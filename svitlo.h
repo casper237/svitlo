@@ -1,10 +1,9 @@
-// Допоміжний код датчика «Світло»: графік відключень (Yasno), журнал відключень.
+// Датчик «Світло»: частина, прив'язана до заліза (мережа, час, пароль сторінки). Уся логіка в svitlo_core.h.
 #pragma once
 #include "esphome.h"
+#include <sys/time.h>
 #include "esphome/components/web_server_base/web_server_base.h"
-#include <cstring>
-#include <array>
-#include <string>
+#include "svitlo_core.h"
 
 namespace sv {
 
@@ -20,29 +19,21 @@ inline void web_lock(const std::string &pass) {
   b->set_auth_username("admin");
 }
 
-// ---------- графік відключень ----------
-struct Day {
-  int date = 0;              // РРРРММДД
-  uint8_t n = 0;             // кількість вікон відключень
-  uint16_t s[8], e[8];       // початок / кінець, хвилини від півночі
-  std::string status;        // ScheduleApplies / WaitingForSchedule / EmergencyShutdowns ...
-};
-struct Sched {
-  Day d[2];                  // сьогодні, завтра (за версією сервера)
-  bool ok = false;
-  uint32_t fetched_ms = 0;
-  bool dirty = true;         // налаштування змінились: перечитати
-  bool failed = false;
-};
-inline Sched &sched() { static Sched s; return s; }
-
-// індекс у списку «Графік: регіон» у регіон / оператор Yasno
-inline bool region_ids(const std::string &opt, int &region, int &dso) {
-  if (opt.rfind("Київ", 0) == 0) { region = 25; dso = 902; return true; }
-  if (opt.find("ДнЕМ") != std::string::npos) { region = 3; dso = 301; return true; }
-  if (opt.find("ЦЕК") != std::string::npos) { region = 3; dso = 303; return true; }
-  return false;
+// ---------- час із відповіді Telegram ----------
+// Після повного знеструмлення точний час від SNTP інколи приходить за 20+ с, а повідомлення
+// «світло повернулось» чекає на час. Сервер Telegram кладе час у заголовок Date кожної
+// відповіді, тож ставимо годинник з нього, якщо SNTP ще не встиг. Потім SNTP уточнить сам.
+inline void time_from_http(const std::string &date) {
+  if (::time(nullptr) > 1600000000) return;          // час уже є
+  long long e = http_date_epoch(date);
+  if (e <= 0) return;
+  struct timeval tv = {(time_t) e, 0};
+  settimeofday(&tv, nullptr);
+  ESP_LOGI("svitlo", "Час узято з відповіді Telegram: %s", date.c_str());
 }
+
+// ---------- графік відключень ----------
+inline int ymd(const esphome::ESPTime &t) { return t.year * 10000 + t.month * 100 + t.day_of_month; }
 
 inline void parse_day(JsonObject o, Day &d) {
   d.n = 0; d.date = 0; d.status = o["status"] | "";
@@ -53,51 +44,79 @@ inline void parse_day(JsonObject o, Day &d) {
   for (JsonObject sl : slots) {
     const char *type = sl["type"] | "";
     if (strcmp(type, "Definite") != 0) continue;
-    int s = sl["start"] | 0, e = sl["end"] | 0;
-    if (d.n > 0 && d.e[d.n - 1] == s) { d.e[d.n - 1] = e; continue; }   // склеїти сусідні
-    if (d.n < 8) { d.s[d.n] = s; d.e[d.n] = e; d.n++; }
+    day_add(d, sl["start"] | 0, sl["end"] | 0);
   }
 }
 
-// Відповідь сервера ~30 КБ на всі черги: читаємо потоком і вирізаємо лише свою чергу.
-inline bool fetch(esphome::http_request::HttpRequestComponent *http, const std::string &region_opt, std::string group) {
+// Перевірка «світло зникло» під час довгого завантаження: поки читаємо графік, звичайний
+// опит напруги стоїть, тому раз на 250 мс питаємо stop() і кидаємо завантаження.
+using StopFn = std::function<bool()>;
+
+// Читає відповідь шматками по 512 байт і віддає їх у feed, поки той не скаже «досить».
+// Повертає true, якщо завантаження перервано через stop().
+template<typename F> bool read_stream(const std::shared_ptr<esphome::http_request::HttpContainer> &c, F feed, const StopFn &stop) {
+  uint8_t chunk[512];
+  uint32_t last = millis(), checked = millis();
+  bool stopped = false;
+  while (true) {
+    if (stop && millis() - checked >= 250) {
+      checked = millis();
+      if (stop()) { stopped = true; break; }
+    }
+    int r = c->read(chunk, sizeof(chunk));
+    App.feed_wdt(); yield();
+    auto res = esphome::http_request::http_read_loop_result(r, last, 8000, c->is_read_complete());
+    if (res == esphome::http_request::HttpReadLoopResult::RETRY) continue;
+    if (res != esphome::http_request::HttpReadLoopResult::DATA) break;
+    if (feed((const char *) chunk, (size_t) r)) break;
+  }
+  c->end();
+  return stopped;
+}
+
+// Завантаження перервали, бо зникло світло: старий графік лишаємо, перечитаємо пізніше.
+inline bool fetch_stopped() {
+  Sched &S = sched();
+  S.dirty = true;
+  ESP_LOGW("svitlo", "Графік: завантаження перервано, напруга впала");
+  return false;
+}
+
+inline bool fetch_zoe(esphome::http_request::HttpRequestComponent *http, const std::string &group, const esphome::ESPTime &now, const StopFn &stop) {
+  Sched &S = sched();
+  esphome::ESPTime tom = esphome::ESPTime::from_epoch_local(now.timestamp + 86400);
+  auto c = http->get(std::string("https://www.zoe.com.ua/outage/"));
+  if (c == nullptr) { S.failed = true; return false; }
+  if (c->status_code != 200) { ESP_LOGW("svitlo", "Графік ЗОЕ: HTTP %d", c->status_code); c->end(); S.failed = true; return false; }
+  ZoeParser z(group, now.day_of_month, tom.day_of_month);
+  if (read_stream(c, [&](const char *d, size_t n) { return z.feed(d, n); }, stop)) return fetch_stopped();
+  if (!zoe_apply(z, ymd(now), ymd(tom))) {
+    ESP_LOGW("svitlo", "Графік ЗОЕ: на сторінці немає записів (прочитано %u Б)", (unsigned) z.total());
+    return false;
+  }
+  ESP_LOGI("svitlo", "Графік ЗОЕ: черга %s, сьогодні %d вікон, завтра %d, прочитано %u Б", group.c_str(), S.d[0].n, S.d[1].n, (unsigned) z.total());
+  return true;
+}
+
+inline bool fetch(esphome::http_request::HttpRequestComponent *http, const std::string &region_opt, std::string group, const esphome::ESPTime &now, const StopFn &stop) {
   Sched &S = sched();
   S.fetched_ms = millis(); S.dirty = false;
   int region, dso;
   while (!group.empty() && group.back() == ' ') group.pop_back();
+  if (region_opt.rfind("Запоріжжя", 0) == 0) {
+    if (group.empty()) { S.ok = false; S.failed = false; return false; }
+    return fetch_zoe(http, group, now, stop);
+  }
   if (!region_ids(region_opt, region, dso) || group.empty()) { S.ok = false; S.failed = false; return false; }
   char url[160];
   snprintf(url, sizeof(url), "https://app.yasno.ua/api/blackout-service/public/shutdowns/regions/%d/dsos/%d/planned-outages", region, dso);
   auto c = http->get(std::string(url));
   if (c == nullptr) { S.failed = true; return false; }
   if (c->status_code != 200) { ESP_LOGW("svitlo", "Графік: HTTP %d", c->status_code); c->end(); S.failed = true; return false; }
-  const std::string key = "\"" + group + "\":";
-  std::string buf; buf.reserve(2048);
-  bool found = false, done = false;
-  uint8_t chunk[512];
-  uint32_t last = millis();
-  while (!done) {
-    int r = c->read(chunk, sizeof(chunk));
-    App.feed_wdt(); yield();
-    auto res = esphome::http_request::http_read_loop_result(r, last, 8000, c->is_read_complete());
-    if (res == esphome::http_request::HttpReadLoopResult::RETRY) continue;
-    if (res != esphome::http_request::HttpReadLoopResult::DATA) break;
-    buf.append((const char *) chunk, r);
-    if (!found) {
-      size_t p = buf.find(key);
-      if (p != std::string::npos) { found = true; buf.erase(0, p); }
-      else if (buf.size() > key.size()) buf.erase(0, buf.size() - key.size());
-    }
-    if (found) {
-      size_t q = buf.find(",\"updatedOn\"");
-      if (q != std::string::npos) { buf.erase(q); done = true; }
-      else if (buf.size() > 6000) break;
-    }
-  }
-  c->end();
-  if (!done) { ESP_LOGW("svitlo", "Графік: чергу «%s» не знайдено", group.c_str()); S.ok = false; S.failed = true; return false; }
-  std::string js = "{" + buf + "}}";
-  bool ok = esphome::json::parse_json(js, [&](JsonObject root) -> bool {
+  YasnoCut y(group);
+  if (read_stream(c, [&](const char *d, size_t n) { return y.feed(d, n); }, stop)) return fetch_stopped();
+  if (!y.ok()) { ESP_LOGW("svitlo", "Графік: чергу «%s» не знайдено", group.c_str()); S.ok = false; S.failed = true; return false; }
+  bool ok = esphome::json::parse_json(y.json(), [&](JsonObject root) -> bool {
     JsonObject g = root[group];
     if (g.isNull()) return false;
     parse_day(g["today"], S.d[0]);
@@ -109,79 +128,17 @@ inline bool fetch(esphome::http_request::HttpRequestComponent *http, const std::
   return ok;
 }
 
-// Рядок для сторінки: "20261212|ScheduleApplies|330-540,810-1200|20261213|WaitingForSchedule|"
-inline std::string text() {
-  Sched &S = sched();
-  if (!S.ok) return S.failed ? "err" : "";
-  std::string out;
-  for (int i = 0; i < 2; i++) {
-    char b[24];
-    snprintf(b, sizeof(b), "%d|", S.d[i].date); out += b; out += S.d[i].status + "|";
-    for (int k = 0; k < S.d[i].n; k++) { snprintf(b, sizeof(b), "%s%d-%d", k ? "," : "", S.d[i].s[k], S.d[i].e[k]); out += b; }
-    if (i == 0) out += "|";
-  }
-  return out;
-}
-
-inline int ymd(const esphome::ESPTime &t) { return t.year * 10000 + t.month * 100 + t.day_of_month; }
-
-// Найближче відключення за графіком. start/end: хвилини від сьогоднішньої півночі (може бути > 1440).
-// Повертає false, якщо графіка немає або попереду нічого.
 inline bool next_outage(const esphome::ESPTime &now, int &start, int &end) {
-  Sched &S = sched();
-  if (!S.ok || !now.is_valid()) return false;
-  int today = ymd(now), cur = now.hour * 60 + now.minute;
-  for (int i = 0; i < 2; i++) {
-    int off;
-    if (S.d[i].date == today) off = 0;
-    else if (i == 1 && S.d[0].date == today) off = 1440;
-    else continue;
-    for (int k = 0; k < S.d[i].n; k++) {
-      int s = S.d[i].s[k] + off, e = S.d[i].e[k] + off;
-      if (e <= cur) continue;
-      // вікно через північ: продовження сьогоднішнього: не окреме відключення
-      if (off == 1440 && S.d[i].s[k] == 0 && S.d[0].n > 0 && S.d[0].e[S.d[0].n - 1] == 1440) {
-        if (S.d[0].s[S.d[0].n - 1] > cur) continue;      // його вже порахували як сьогоднішнє
-      }
-      if (off == 0 && e == 1440 && S.d[1].n > 0 && S.d[1].s[0] == 0 && S.d[1].date != today) e = 1440 + S.d[1].e[0];
-      start = s; end = e;
-      return true;
-    }
-  }
-  return false;
+  if (!now.is_valid()) return false;
+  return next_outage_at(ymd(now), now.hour * 60 + now.minute, start, end);
 }
 
-inline std::string hm(int minutes) {
-  minutes %= 1440;
-  char b[8]; snprintf(b, sizeof(b), "%02d:%02d", minutes / 60, minutes % 60);
-  return b;
+inline std::string sched_message(const esphome::ESPTime &now, const std::string &place, bool enabled, const std::string &ip) {
+  return sched_message_at(now.is_valid() ? ymd(now) : 0, place, enabled, ip);
 }
 
-// ---------- журнал відключень: 20 записів [початок unix, тривалість с] ----------
-typedef std::array<uint32_t, 40> Journal;
-
-inline void journal_add(Journal &j, uint32_t start, uint32_t dur) {
-  for (int i = 39; i >= 2; i--) j[i] = j[i - 2];
-  j[0] = start; j[1] = dur;
-}
-inline std::string journal_text(const Journal &j) {
-  std::string out;
-  for (int i = 0; i < 40; i += 2) {
-    if (j[i] == 0) break;
-    char b[32]; snprintf(b, sizeof(b), "%s%u:%u", i ? ";" : "", (unsigned) j[i], (unsigned) j[i + 1]);
-    out += b;
-  }
-  return out;
-}
-
-inline std::string dur_text(int s) {
-  if (s < 0) s = 0;
-  int h = s / 3600, m = (s % 3600) / 60;
-  char b[48];
-  if (h > 0) snprintf(b, sizeof(b), "%d год %d хв", h, m);
-  else if (m > 0) snprintf(b, sizeof(b), "%d хв", m);
-  else snprintf(b, sizeof(b), "%d с", s);
-  return b;
+inline std::string journal_message(const Journal &j, const std::string &place) {
+  return journal_message_with(j, place, [](uint32_t ts) { return esphome::ESPTime::from_epoch_local(ts).strftime("%d.%m %H:%M"); });
 }
 
 }  // namespace sv

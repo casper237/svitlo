@@ -1,6 +1,7 @@
 <!doctype html>
 <html lang="uk"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Світло: підключення</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%23F0A92B'/%3E%3Cpath d='M38 7 15 37h14l-4 20 24-31H35z' fill='%232A1A00'/%3E%3C/svg%3E">
 <style>
 :root{--day:#E6ECF0;--ink:#13212C;--mute:#5B6B78;--line:#C9D3DA;--lamp:#F0A92B;--lamp-hi:#FFD27A;--glow:rgba(240,169,43,.38);--ok:#2E8F62;--bad:#D9474C;
 --disp:"Bahnschrift","DIN Alternate","Roboto Condensed","Arial Narrow",system-ui,sans-serif;--body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,"Cascadia Mono",Menlo,Consolas,monospace}
@@ -42,12 +43,24 @@ button:focus-visible,.net:focus-visible{outline:3px solid var(--lamp);outline-of
 .done ol{margin:10px 0 0;padding-left:20px}.done li{margin:6px 0}
 .addr{display:inline-block;color:var(--ink);font:600 15px var(--mono);background:var(--day);padding:3px 8px;border-radius:8px;user-select:all}
 .pulse{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--lamp);margin-right:8px;animation:p 1.4s ease-in-out infinite}
+a.go{display:block;font:600 16px var(--body);padding:13px;border-radius:12px;background:var(--ink);color:#fff;text-align:center;text-decoration:none}
+a.go.off{opacity:.45}
 @keyframes p{0%,100%{opacity:.25}50%{opacity:1}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important}}
 </style></head><body>
 <div class="wrap">
   <div class="brand"><div class="bulb" aria-hidden="true"></div><div><div class="place">Світло</div><div class="kind" id="dev">датчик світла</div></div></div>
   <div class="steps" aria-hidden="true"><span class="on">1 · Wi-Fi</span><span>2 · Telegram</span></div>
+
+  <div id="hand" hidden>
+    <h1>Відкрийте в браузері</h1>
+    <p class="lead">Це вікно телефон закриє сам, щойно датчик підключиться. У браузері налаштування пройде до кінця.</p>
+    <div class="done">
+      <a class="go off" id="h-go" href="http://192.168.4.1/">Продовжити в браузері</a>
+      <p class="note" id="h-note" style="margin:12px 0 0"><span class="pulse"></span>Готую перехід, кілька секунд…</p>
+    </div>
+    <div class="row"><button class="lnk" type="button" id="h-here">Налаштувати в цьому вікні</button></div>
+  </div>
 
   <div id="pick">
     <h1>Оберіть домашню Wi-Fi</h1>
@@ -62,9 +75,9 @@ button:focus-visible,.net:focus-visible{outline:3px solid var(--lamp);outline-of
   </div>
 
   <div id="wait" hidden>
-    <h1>Підключаюсь</h1>
+    <h1 id="w-h">Підключаюсь</h1>
     <div class="done">
-      <p style="margin:0"><span class="pulse"></span>Датчик підключається до <b id="w-ssid"></b>. Ця мережа «Svitlo-Setup» за хвилину зникне, так і має бути.</p>
+      <p style="margin:0" id="w-p"><span class="pulse"></span>Датчик підключається до <b id="w-ssid"></b>. Ця мережа «Svitlo-Setup» за хвилину зникне, так і має бути.</p>
       <ol>
         <li>Поверніть телефон на свою домашню Wi-Fi.</li>
         <li>Відкрийте в браузері <a class="addr" id="w-addr" target="_blank" rel="noopener"></a> і налаштуйте Telegram.</li>
@@ -102,16 +115,47 @@ function choose(el,ssid,lock){
     if(!s)return;if(p&&p.length<8){alert('Пароль Wi-Fi має щонайменше 8 символів.');return}
     fetch('/wifisave?ssid='+encodeURIComponent(s)+'&psk='+encodeURIComponent(p)).catch(function(){});
     $('#w-ssid').textContent='«'+s+'»';$('#w-addr').textContent='http://'+name+'.local';$('#w-addr').href='http://'+name+'.local';
-    $('#pick').hidden=true;$('#wait').hidden=false;document.querySelector('.steps span').className='';document.querySelectorAll('.steps span')[1].className='on';scrollTo(0,0)}
+    $('#pick').hidden=true;$('#wait').hidden=false;document.querySelector('.steps span').className='';document.querySelectorAll('.steps span')[1].className='on';scrollTo(0,0);watch(s)}
+}
+// Сторінка сама шукає датчик у домашній мережі за іменем. Знайшла: відкриває його сторінку.
+// Не знайшла за 45 с (на частині телефонів ім'я не працює): перестає блимати й каже, що робити далі.
+function watch(ssid){
+  var u='http://'+name+'.local/',t0=Date.now(),told=false;
+  function tick(){
+    var el=Date.now()-t0;if(el>300000)return;
+    if(el>45000&&!told){told=true;$('#w-h').textContent='Майже готово';
+      $('#w-p').textContent='Датчик уже мав підключитися до «'+ssid+'». Якщо його сторінка не відкрилась сама, виконайте два кроки нижче.'}
+    var c=window.AbortController?new AbortController():null,k=setTimeout(function(){if(c)c.abort()},2500);
+    fetch(u,{mode:'no-cors',cache:'no-store',signal:c?c.signal:undefined}).then(function(){clearTimeout(k);location.href=u})
+      .catch(function(){clearTimeout(k);setTimeout(tick,2500)});
+  }
+  setTimeout(tick,8000);
 }
 function load(){
   fetch('/config.json',{cache:'no-store'}).then(function(r){return r.json()}).then(function(c){
-    name=c.name||name;$('#ver').textContent=c.ver||'?';$('#dev').textContent='датчик світла · '+name.replace(/^svitlo-?/,'');
+    name=c.name||name;hand(c.rel);$('#ver').textContent=c.ver||'?';$('#dev').textContent='датчик світла · '+name.replace(/^svitlo-?/,'');
     var seen={},aps=c.aps.slice(1).filter(function(a){if(!a.ssid||seen[a.ssid])return false;return seen[a.ssid]=1}).sort(function(a,b){return b.rssi-a.rssi});
     open=null;render(aps)}).catch(function(){$('#list').innerHTML='<div class="empty">Не вдалося отримати список. Натисніть «Оновити».</div>'})}
 $('#rescan').onclick=function(){$('#list').innerHTML='<div class="empty"><span class="pulse"></span>Шукаю мережі…</div>';setTimeout(load,1500)};
 $('#fw').onchange=function(){var f=this.files[0];$('#fwn').textContent=f?f.name:'Файл не обрано';$('#fwb').disabled=!f;$('#fwb').style.opacity=f?1:.5};
 $('#other').onclick=function(){choose(null,null,true)};
+
+// Системне вікно «вхід у мережу» на iPhone/iPad/Mac: у ньому немає слова Safari в User-Agent.
+// З нього посилання відкриваються в браузері лише після того, як датчик відповів телефону «вхід виконано».
+var cna=/iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent)&&!/Safari\//.test(navigator.userAgent),handed=false;
+var awv=/Android/.test(navigator.userAgent)&&!/[?&]b=1/.test(location.search);
+function hand(rel){
+  if(!(cna||awv)||handed)return;handed=true;
+  $('#pick').hidden=true;$('#hand').hidden=false;
+  if(awv){$('#h-go').href='intent://192.168.4.1/?b=1#Intent;scheme=http;action=android.intent.action.VIEW;end';$('#h-go').className='go';
+    $('#h-note').textContent='Телефон попередить, що сторінка відкриється в браузері. Погодьтеся.';return}
+  if(rel){var n=0,on=function(){$('#h-go').className='go';$('#h-note').textContent='Якщо посилання не реагує, зачекайте кілька секунд і натисніть ще раз.'},
+    ask=function(){fetch('/rel',{cache:'no-store'}).then(function(r){return r.text()}).then(function(x){if(x==='2')setTimeout(on,1200);else if(++n<25)setTimeout(ask,600);else on()}).catch(function(){if(++n<25)setTimeout(ask,600);else on()})};
+    if(rel==2)setTimeout(on,1200);else ask();return}
+  fetch('/release',{cache:'no-store'}).then(function(){setTimeout(function(){location.replace('http://192.168.4.1/')},800)})
+    .catch(function(){$('#hand').hidden=true;$('#pick').hidden=false});
+}
+$('#h-here').onclick=function(){$('#hand').hidden=true;$('#pick').hidden=false};
 load();
 </script>
 </body></html>
