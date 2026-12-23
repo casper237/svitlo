@@ -1,0 +1,14 @@
+{
+  "name": "Світло",
+  "version": "1.4.1",
+  "builds": [
+    {
+      "chipFamily": "ESP32-C3",
+      "ota": {
+        "path": "svitlo-1.4.1.ota.bin",
+        "md5": "8558a2b18b841cb93787d7d3154d6d87",
+        "release_url": "https://github.com/casper237/svitlo/releases/tag/v1.4.1"
+      }
+    }
+  ]
+}
