@@ -7,6 +7,7 @@
     hasTok: 'binary_sensor/Токен бота задано',
     hasPass: 'binary_sensor/Пароль сторінки задано',
     pass: 'text/Пароль сторінки',
+    hakey: 'text_sensor/Ключ для Home Assistant',
     upd: 'update/Оновлення прошивки',
     updOn: 'switch/Перевіряти оновлення',
     updNow: 'button/Перевірити оновлення',
@@ -18,7 +19,7 @@
     volt: 'sensor/Напруга живлення',
     base: 'sensor/Звичайний рівень (база)',
     rssi: 'sensor/Сигнал Wi-Fi',
-    since: 'sensor/Стан з (unix)',
+    since: 'text_sensor/Стан з (unix)',
     last: 'text_sensor/Останнє відключення',
     sched: 'text_sensor/Графік',
     jrn: 'text_sensor/Журнал відключень',
@@ -55,6 +56,11 @@
   var t0 = Date.now();
   var editing = {};         // поля, які користувач зараз редагує: не перезаписувати
   var opened = false;       // розділи налаштувань розкрито за станом один раз
+  var offAt = 0;            // коли зник зв'язок зі сторінкою датчика
+  var lastEv = 0;           // коли прийшла остання подія від датчика
+  var noPower = false;      // датчик стежить і світла немає
+  var fwBusy = false;       // іде завантаження прошивки з файлу
+  var jrnAll = false;       // журнал показано повністю
 
   var CHEV = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%237C8A96' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E\")";
 
@@ -64,19 +70,19 @@
   --day:#E6ECF0; --card:#fff; --ink:#13212C; --mute:#5B6B78; --line:#DCE3E8;
   --lamp:#F0A92B; --lamp-hi:#FFD27A; --lamp-ink:#2A1A00; --glow:rgba(240,169,43,.38);
   --night:#15193A; --night-2:#1E2350; --night-ink:#DDE1FF; --night-mute:#8C93C9;
-  --ok:#2E8F62; --bad:#D9474C;
+  --ok:#2E8F62; --bad:#C2353A; --edge:#9AA8B4;
   --disp:"Bahnschrift","DIN Alternate","Roboto Condensed","Arial Narrow",system-ui,sans-serif;
   --body:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:ui-monospace,"Cascadia Mono","SF Mono",Menlo,Consolas,monospace;
 }
-body.dark{--day:#15193A;--card:#1E2350;--ink:#DDE1FF;--mute:#8C93C9;--line:rgba(255,255,255,.1)}
+body.dark{--day:#15193A;--card:#1E2350;--ink:#DDE1FF;--mute:#8C93C9;--line:rgba(255,255,255,.1);--bad:#FF8589;--edge:rgba(255,255,255,.4)}
 *{box-sizing:border-box}
 html,body{margin:0}
 body{background:var(--day);color:var(--ink);font:15px/1.5 var(--body);transition:background-color 1.2s ease,color 1.2s ease;-webkit-text-size-adjust:100%}
 [hidden]{display:none!important}
 .wrap{max-width:560px;margin:0 auto;padding:18px 16px 56px}
 header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin:4px 4px 14px}
-.place{font:600 24px/1.1 var(--disp);font-stretch:condensed;letter-spacing:.01em}
+.place{font:600 24px/1.1 var(--disp);font-stretch:condensed;letter-spacing:.01em;margin:0}
 .link{font-size:12px;display:flex;align-items:center;gap:6px;color:var(--mute);white-space:nowrap}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);flex:none}
 .dot.off{background:var(--bad)}
@@ -111,6 +117,9 @@ body.dark .bar .off{background:#0A0C22}
 .pin{position:absolute;top:0;width:1px;background:currentColor;opacity:.45}
 .tom{margin:10px 0 0;font-size:13px;opacity:.8}
 .addplan{margin-top:18px;font-size:14px;opacity:.85}
+.tgwarn{margin-top:18px;padding:12px 14px;border-radius:14px;background:rgba(255,255,255,.72);color:var(--ink);font-size:15px;font-weight:600}
+body.dark .tgwarn,.lamp.wait .tgwarn{background:var(--day)}
+.tgwarn button.lnk{text-decoration-color:var(--bad)}
 
 /* ---- картки ---- */
 .card{margin-top:16px;background:var(--card);border-radius:20px;transition:background-color 1.2s ease}
@@ -124,9 +133,11 @@ h2{font:600 19px/1.2 var(--disp);font-stretch:condensed;margin:0;letter-spacing:
 .headrow span b{color:var(--ink);font-weight:650}
 
 ul.jrn{list-style:none;margin:12px 0 0;padding:0}
-ul.jrn li{display:grid;grid-template-columns:52px 1fr auto;gap:10px;padding:9px 0;border-top:1px solid var(--line);font:13px var(--mono);align-items:baseline}
-ul.jrn li span:first-child{color:var(--mute)}
+ul.jrn li{display:grid;grid-template-columns:1fr auto;gap:10px;padding:9px 0;border-top:1px solid var(--line);font:13px var(--mono);align-items:baseline}
+ul.jrn li.day{display:block;font:600 12px var(--body);letter-spacing:.06em;text-transform:uppercase;color:var(--mute);padding:14px 0 4px;border-top:0}
+ul.jrn li.day:first-child{padding-top:2px}
 ul.jrn li b{font:600 13px var(--body)}
+.more{margin-top:10px}
 
 /* ---- налаштування: один блок, розділи розкриваються ---- */
 details.sec{border-top:1px solid var(--line)}
@@ -141,7 +152,7 @@ details.sec>.body{padding:0 20px 20px}
 details.sec>.body>.hint:first-child{margin-top:0}
 
 details.help{margin-top:10px}
-details.help>summary{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--mute);list-style:none}
+details.help>summary{display:inline-flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;color:var(--mute);list-style:none;min-height:44px}
 details.help>summary::before{content:"";width:12px;height:8px;background:${CHEV} no-repeat center;transform:rotate(-90deg);transition:transform .18s}
 details.help[open]>summary::before{transform:none}
 details.help ol{margin:8px 0 0;padding-left:20px;font-size:14px}
@@ -157,23 +168,28 @@ ol.steps>li.now::before{border-color:var(--lamp);color:var(--lamp-ink);backgroun
 .st{font-weight:600}
 
 .row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center}
-input[type=text],input[type=password],select{font:15px var(--body);padding:11px 12px;border-radius:12px;border:1.5px solid var(--line);background-color:var(--card);color:var(--ink)}
+input[type=text],input[type=password],select{font:15px var(--body);padding:11px 12px;border-radius:12px;border:1.5px solid var(--edge);background-color:var(--card);color:var(--ink)}
 input[type=text],input[type=password]{flex:1 1 200px;min-width:0}
 input.mono{font-family:var(--mono)}
+input.mono::placeholder{font-family:var(--body)}
 select{width:100%;padding-right:40px;-webkit-appearance:none;appearance:none;background-image:${CHEV};background-repeat:no-repeat;background-position:right 14px center;text-overflow:ellipsis}
-input:focus,select:focus{outline:none;border-color:var(--lamp);box-shadow:0 0 0 3px var(--glow)}
+input:focus,select:focus{outline:none;border-color:var(--ink);box-shadow:0 0 0 3px var(--glow)}
 button,.pick{font:600 15px var(--body);padding:11px 16px;border-radius:12px;border:1.5px solid transparent;cursor:pointer}
 button{background:var(--ink);color:var(--card)}
 button.ghost,.pick{background:transparent;color:var(--ink);border-color:var(--line)}
 button.danger{background:transparent;color:var(--bad);border-color:var(--bad)}
 a.lnk{font-weight:600;color:inherit;text-decoration:underline;text-decoration-color:var(--lamp);text-decoration-thickness:2px;text-underline-offset:3px}
-button.lnk{background:none;border:0;padding:0;font:inherit;font-weight:600;color:inherit;text-decoration:underline;text-decoration-color:var(--lamp);text-decoration-thickness:2px;text-underline-offset:3px}
+button.lnk{background:none;border:0;padding:12px 0;margin:-12px 0;border-radius:0;font:inherit;font-weight:600;color:inherit;text-decoration:underline;text-decoration-color:var(--lamp);text-decoration-thickness:2px;text-underline-offset:3px}
 .lamp button.lnk{text-decoration-color:currentColor}
-button:focus-visible,summary:focus-visible,.vh:focus-visible+.pick{outline:3px solid var(--lamp);outline-offset:2px}
+button:focus-visible,summary:focus-visible,.vh:focus-visible+.pick,a:focus-visible,.chk input:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
 button:disabled{opacity:.45;cursor:default}
 .quiet{align-items:center;gap:10px;margin-top:10px}
 .quiet select{flex:1;min-width:0}
-.chk{display:flex;align-items:center;gap:10px;margin-top:16px;font-weight:600;cursor:pointer}
+.chk{display:flex;align-items:center;gap:10px;margin-top:10px;min-height:44px;font-weight:600;cursor:pointer}
+.chk.small{font-weight:400;font-size:14px;margin-top:4px}
+.danger-zone{margin-top:14px;padding:14px;border-radius:14px;box-shadow:inset 0 0 0 1.5px var(--bad)}
+.danger-zone p{margin:0 0 12px}
+button.danger-solid{background:var(--bad);color:#fff}
 .chk input{width:20px;height:20px;accent-color:var(--lamp);flex:none}
 .vh{position:absolute;width:1px;height:1px;opacity:0;overflow:hidden}
 .fname{flex:1 1 120px;min-width:0;font:13px var(--mono);color:var(--mute);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -232,6 +248,12 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
   function noAnswer() { toast('Датчик не відповів. Спробуйте ще раз.'); }
   function p2(n) { return ('0' + n).slice(-2); }
   function hhmm(ts) { var d = new Date(ts * 1000); return p2(d.getHours()) + ':' + p2(d.getMinutes()); }
+  // «19:33», «учора 19:33» або «19.12 19:33»: час без дати вводить в оману, коли стан тримається з учора
+  function dayTime(ts) {
+    var d = new Date(ts * 1000), t0 = new Date(); t0.setHours(0, 0, 0, 0);
+    var day = Math.floor((t0.getTime() - new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()) / 86400000 + 0.5);
+    return (day <= 0 ? '' : day === 1 ? 'учора ' : p2(d.getDate()) + '.' + p2(d.getMonth() + 1) + ' ') + hhmm(ts);
+  }
   function hm(m) { if (m === 1440) return '24:00'; m = m % 1440; return p2(Math.floor(m / 60)) + ':' + p2(m % 60); }
   function ymd(d) { return d.getFullYear() * 10000 + (d.getMonth() + 1) * 100 + d.getDate(); }
   function dur(sec) {
@@ -267,17 +289,18 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     document.body.innerHTML = `
 <div class="wrap">
   <header>
-    <div class="place" id="place">Світло</div>
+    <h1 class="place" id="place">Світло</h1>
     <div class="link"><span class="dot off" id="dot"></span><span id="linktxt">підключаюсь…</span></div>
   </header>
 
   <div class="cols">
     <div class="left">
-      <div class="lamp wait" id="lamp" aria-live="polite">
-        <p class="state" id="state">…</p>
-        <p class="sub" id="sub">&nbsp;</p>
+      <div class="lamp wait" id="lamp">
+        <p class="state" id="state" aria-live="polite">…</p>
+        <p class="sub" id="sub" aria-live="polite">&nbsp;</p>
+        <div class="tgwarn" id="tgwarn" hidden></div>
         <div class="plan" id="plan" hidden></div>
-        <div class="addplan" id="addplan" hidden><button class="lnk" type="button" id="b-addplan">Додати графік відключень</button>. Попереджатиму за 30 хвилин.</div>
+        <div class="addplan" id="addplan" hidden><button class="lnk" type="button" id="b-addplan">Додати графік відключень</button><span id="addplan-rem">. Попереджатиму за 30 хвилин.</span></div>
       </div>
 
       <div class="card pad" id="jrn-card">
@@ -298,6 +321,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
               <li id="s-chat"><div class="st">Ваш чат</div><div id="chat-body"></div></li>
             </ol>
             <div class="row"><button id="b-test" type="button">Надіслати тест</button><span class="meta" id="tgstat"></span></div>
+            <p class="hint" style="margin:12px 0 0">Перемикачі нижче зберігаються одразу.</p>
             <p class="hint" style="margin:12px 0 0">Напишіть боту <b>/status</b>, і він відповість, чи є світло зараз.</p>
             <label class="chk"><input type="checkbox" id="i-kb"><span>Кнопки в чаті з ботом</span></label>
             <p class="hint" style="margin:6px 0 0">Під полем вводу з'являться кнопки «Чи є світло?», «Графік» і «Журнал», щоб не набирати команди.</p>
@@ -311,26 +335,37 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
           <summary><span class="t">Графік відключень</span><span class="v" id="v-sch"></span></summary>
           <div class="body">
             <p class="hint">Графік відключень для вашої черги. Є для Києва, Дніпра і Запоріжжя.</p>
-            <label class="chk" style="margin-bottom:12px"><input type="checkbox" id="i-rem"><span>Попереджати в Telegram за 30 хвилин до відключення</span></label>
             <form id="f-sch">
               <select id="i-region" aria-label="Регіон"></select>
-              <div class="row" id="grp-row"><input type="text" class="mono" id="i-group" maxlength="8" inputmode="decimal" placeholder="Ваша черга, наприклад 2.1" autocomplete="off" aria-label="Номер черги"><button type="submit">Зберегти</button></div>
+              <div class="row" id="grp-row"><input type="text" class="mono" id="i-group" maxlength="8" inputmode="decimal" placeholder="Номер черги" autocomplete="off" aria-label="Номер черги"><button type="submit">Зберегти</button></div>
+              <p class="hint err" id="grp-unsaved" style="margin:10px 0 0" hidden>Введіть номер черги і натисніть «Зберегти».</p>
               <p class="hint" id="grp-hint" style="margin:10px 0 0">Номер черги є на сайті або в застосунку вашого постачальника, шукайте за своєю адресою.</p>
             </form>
+            <label class="chk" id="rem-row" hidden><input type="checkbox" id="i-rem"><span>Попереджати в Telegram за 30 хвилин до відключення</span></label>
           </div>
         </details>
 
         <details class="sec" id="d-place">
           <summary><span class="t">Назва місця</span><span class="v" id="v-place"></span></summary>
           <div class="body">
-            <p class="hint">Стоїть на початку кожного сповіщення: «<span id="ex-place">Дім</span>: світло зникло о 14:32».</p>
-            <form class="row" id="f-place" style="margin-top:0"><input type="text" id="i-place" maxlength="40" autocomplete="off" aria-label="Назва місця"><button type="submit">Зберегти</button></form>
+            <p class="hint">Стоїть на початку кожного сповіщення: «<span id="ex-place">Дім</span>: світло зникло о 14:32». До 20 українських літер.</p>
+            <form class="row" id="f-place" style="margin-top:0"><input type="text" id="i-place" maxlength="40" autocomplete="off" aria-label="Назва місця"><button type="submit" id="b-place">Зберегти</button></form>
+            <p class="hint err" id="place-long" style="margin:10px 0 0" hidden>Назва задовга, скоротіть її.</p>
           </div>
         </details>
 
         <details class="sec" id="d-pass">
           <summary><span class="t">Пароль сторінки</span><span class="v" id="v-pass"></span></summary>
           <div class="body" id="pass-body"></div>
+        </details>
+
+        <details class="sec" id="d-ha">
+          <summary><span class="t">Home Assistant</span><span class="v" id="v-ha"></span></summary>
+          <div class="body">
+            <p class="hint">Датчик можна додати в Home Assistant через інтеграцію ESPHome. Коли Home Assistant попросить ключ шифрування, вставте цей:</p>
+            <div class="row" style="margin-top:0"><input type="text" class="mono" id="i-hakey" readonly aria-label="Ключ шифрування" spellcheck="false"><button type="button" id="b-hakey">Копіювати</button></div>
+            <p class="hint" style="margin:10px 0 0">Ключ є лише в цьому датчику. Хто його не знає, не прочитає з датчика токен бота і не змінить налаштування. Щоб ключ бачили тільки ви, поставте пароль на сторінку. Після скидання налаштувань ключ буде новий.</p>
+          </div>
         </details>
 
         <details class="sec" id="d-sens" hidden>
@@ -347,28 +382,34 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
         </details>
 
         <details class="sec" id="d-fw">
-          <summary><span class="t">Прошивка</span><span class="v" id="v-fw"></span></summary>
+          <summary><span class="t">Оновлення</span><span class="v" id="v-fw"></span></summary>
           <div class="body">
             <div id="upd-body"></div>
             <label class="chk"><input type="checkbox" id="i-upd"><span>Перевіряти, чи є нова версія</span></label>
-            <p class="hint" style="margin:6px 0 0">Двічі на добу датчик питає в GitHub номер останньої версії. Сам нічого не встановлює, лише після вашого «Оновити». Якщо вимкнете, датчик нікуди не звертатиметься.</p>
-            <p class="hint" style="margin:18px 0 10px">Або оновіть із файлу (.bin). Wi-Fi, бот і чат збережуться в обох випадках.</p>
-            <form class="row" id="f-ota" style="margin-top:0">
-              <input type="file" name="update" id="i-fw" accept=".bin" class="vh">
-              <label for="i-fw" class="pick">Обрати файл</label>
-              <span class="fname" id="fw-name">Файл не обрано</span>
-              <button type="submit" id="b-fw" disabled>Оновити</button>
-            </form>
+            <p class="hint" style="margin:6px 0 0">Двічі на добу датчик питає в GitHub номер останньої версії. Сам нічого не встановлює, лише після вашого «Оновити». Якщо вимкнете, датчик нікуди не звертатиметься. Wi-Fi, бот і чат після оновлення збережуться.</p>
+            <details class="help"><summary>Для досвідчених: оновити з файлу</summary>
+              <p class="hint" style="margin:6px 0 0">Файл беріть на сторінці <a href="https://github.com/casper237/svitlo/releases/latest" target="_blank" rel="noopener">github.com/casper237/svitlo</a>, у розділі Assets. Потрібен той, що закінчується на <b>.ota.bin</b>.</p>
+              <form class="row" id="f-ota">
+                <input type="file" name="update" id="i-fw" accept=".bin" class="vh">
+                <label for="i-fw" class="pick">Обрати файл</label>
+                <span class="fname" id="fw-name">Файл не обрано</span>
+                <button type="submit" id="b-fw" disabled>Оновити</button>
+              </form>
+            </details>
+            <p class="hint err" id="upd-nopower" style="margin:10px 0 0" hidden>Оновлення можливе, коли є світло.</p>
           </div>
         </details>
 
         <details class="sec" id="d-reset">
           <summary><span class="t">Перезапуск і скидання</span><span class="v"></span></summary>
           <div class="body">
-            <p class="hint">Скидання стирає Wi-Fi, бота, чат і журнал. Датчик знову створить мережу «Svitlo-Setup». Те саме робить кнопка в отворі корпусу: натисніть її скріпкою і тримайте 10 секунд.</p>
-            <div class="row" style="margin-top:0">
-              <button class="ghost" id="b-restart" type="button">Перезапустити</button>
-              <button class="danger" id="b-reset" type="button">Скинути всі налаштування</button>
+            <p class="hint">Перезапуск нічого не стирає. Датчик знову буде на зв'язку за пів хвилини.</p>
+            <div class="row" style="margin-top:0"><button class="ghost" id="b-restart" type="button">Перезапустити</button></div>
+            <p class="hint" style="margin:22px 0 0"><button class="lnk" type="button" id="a-reset">Скинути всі налаштування…</button></p>
+            <div class="danger-zone" id="reset-zone" hidden>
+              <p>Скидання стирає всі налаштування: Wi-Fi, бота, чат, пароль, назву, графік і журнал. Ключ для Home Assistant буде новий. Датчик знову створить мережу «Svitlo-Setup».</p>
+              <p class="hint">Те саме робить кнопка в отворі корпусу: натисніть її скріпкою і тримайте 10 секунд.</p>
+              <div class="row" style="margin-top:0"><button class="danger-solid" id="b-reset" type="button" disabled>Так, стерти все</button><button class="ghost" id="b-reset-no" type="button">Скасувати</button></div>
             </div>
           </div>
         </details>
@@ -378,7 +419,8 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
 </div>
 <div class="toast" id="toast" role="status"></div>`;
 
-    $('#b-addplan').onclick = function () { var d = $('#d-sch'); d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'center' }); };
+    $('#b-addplan').onclick = function () { openSec('#d-sch'); };
+    $('#tgwarn').onclick = function (e) { if (e.target.tagName === 'BUTTON') openSec('#d-tg'); };
     $('#b-test').onclick = function () {
       post(N.test, 'press').then(function () { toast('Тест надіслано, перевірте Telegram'); }, noAnswer);
     };
@@ -386,16 +428,22 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     $('#f-place').onsubmit = function (e) {
       e.preventDefault(); var v = $('#i-place').value.trim();
       if (!v) { toast('Вкажіть назву, наприклад «Дім»'); return; }
+      // датчик рахує байти (40), а українська літера займає 2 байти
+      if (unescape(encodeURIComponent(v)).length > 40) { toast('Назва задовга, скоротіть її'); return; }
       post(N.place, 'set', v).then(function () { editing.place = false; toast('Назву збережено'); }, noAnswer);
     };
-    $('#i-place').oninput = function () { editing.place = true; };
+    $('#i-place').oninput = function () {
+      editing.place = true;
+      var long = unescape(encodeURIComponent(this.value.trim())).length > 40;
+      $('#place-long').hidden = !long; $('#b-place').disabled = long;
+    };
 
     var reg = $('#i-region');
     reg.onchange = function () {
       editing.sch = true; grpVis();
       if (reg.value === 'Вимкнено') post(N.region, 'set?option=' + encodeURIComponent(reg.value)).then(function () { editing.sch = false; toast('Графік вимкнено'); }, noAnswer);
     };
-    $('#i-group').oninput = function () { editing.sch = true; };
+    $('#i-group').oninput = function () { editing.sch = true; grpVis(); };
     $('#f-sch').onsubmit = function (e) {
       e.preventDefault();
       var g = $('#i-group').value.trim().replace(',', '.');
@@ -410,6 +458,13 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     thr.oninput = function () { editing.thr = true; $('#o-thr').textContent = (+thr.value).toFixed(2) + ' В'; };
     thr.onchange = function () { post(N.thr, 'set', thr.value).then(function () { editing.thr = false; toast('Чутливість збережено'); }, noAnswer); };
     $('#d-sens').addEventListener('toggle', schedule);
+    $('#b-hakey').onclick = function () {
+      var inp = $('#i-hakey'), v = inp.value;
+      if (!v) return;
+      function done() { toast('Ключ скопійовано'); }
+      function fallback() { inp.focus(); inp.select(); try { document.execCommand('copy'); done(); } catch (e) { toast('Виділіть ключ і скопіюйте вручну'); } }
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(v).then(done, fallback); else fallback();
+    };
 
     var hrs = ''; for (var hh = 0; hh < 24; hh++) hrs += '<option value="' + hh + '">' + (hh < 10 ? '0' : '') + hh + ':00</option>';
     $('#i-qfrom').innerHTML = hrs; $('#i-qto').innerHTML = hrs;
@@ -433,19 +488,19 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
       post(N.updOn, on ? 'turn_on' : 'turn_off').then(function () { toast(on ? 'Перевірку оновлень увімкнено' : 'Перевірку оновлень вимкнено'); }, noAnswer);
     };
 
-    $('#i-fw').onchange = function () { var f = this.files[0]; $('#fw-name').textContent = f ? f.name : 'Файл не обрано'; $('#b-fw').disabled = !f; };
+    $('#i-fw').onchange = function () { var f = this.files[0]; $('#fw-name').textContent = f ? f.name : 'Файл не обрано'; $('#b-fw').disabled = !f || noPower; };
     $('#f-ota').onsubmit = function (e) {
       e.preventDefault();
       var f = e.target, file = f.update.files[0], btn = $('#b-fw');
-      if (!file) return;
-      btn.disabled = true; btn.textContent = 'Оновлюю…';
+      if (!file || noPower) return;
+      fwBusy = true; btn.disabled = true; btn.textContent = 'Оновлюю…';
       toast('Завантажую прошивку. Не вимикайте датчик.');
       fetch('/update', { method: 'POST', body: new FormData(f) }).then(function (r) {
         if (!r.ok) throw new Error(r.status);
         toast('Прошивку оновлено. Датчик перезапускається…');
         setTimeout(function () { location.reload(); }, 20000);
       }).catch(function () {
-        btn.disabled = false; btn.textContent = 'Оновити';
+        fwBusy = false; btn.disabled = false; btn.textContent = 'Оновити';
         toast('Не вдалося оновити. Перевірте файл і спробуйте ще раз.');
       });
     };
@@ -453,14 +508,37 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     $('#b-restart').onclick = function () {
       if (confirm('Перезапустити датчик? Він знову буде на зв\'язку за пів хвилини.')) post(N.restart, 'press').then(function () { toast('Перезапускаю…'); }, noAnswer);
     };
-    $('#b-reset').onclick = function () {
-      if (confirm('Датчик забуде Wi-Fi, бота і чат і знову створить мережу «Svitlo-Setup» для налаштування. Скинути?'))
-        post(N.reset, 'press').then(function () { toast('Налаштування скинуто. Підключіться до мережі «Svitlo-Setup».'); }, noAnswer);
+    // скидання: окремий блок і кнопка, що оживає через 3 с, щоб не стерти все випадковим дотиком
+    var resetT;
+    $('#a-reset').onclick = function () {
+      var z = $('#reset-zone'), b = $('#b-reset');
+      z.hidden = false; b.disabled = true; clearTimeout(resetT);
+      resetT = setTimeout(function () { b.disabled = false; }, 3000);
     };
+    $('#b-reset-no').onclick = function () { clearTimeout(resetT); $('#reset-zone').hidden = true; };
+    $('#b-reset').onclick = function () {
+      this.disabled = true;
+      post(N.reset, 'press').then(resetDone, function () { $('#b-reset').disabled = false; noAnswer(); });
+    };
+  }
+  function openSec(sel) { var d = $(sel); d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+
+  // після скидання датчик іде з домашньої мережі: лишаємо на сторінці постійну інструкцію
+  var gone = false;
+  function resetDone() {
+    gone = true;
+    document.body.classList.remove('dark');
+    $('.wrap').innerHTML = '<div class="card pad" style="margin-top:24px"><h1 class="place" style="margin-bottom:12px">Налаштування скинуто</h1>' +
+      '<p style="margin:0 0 10px">Що далі:</p><ol style="margin:0;padding-left:22px">' +
+      '<li>На телефоні відкрийте налаштування Wi-Fi і підключіться до мережі «Svitlo-Setup».</li>' +
+      '<li>Оберіть свою домашню мережу і введіть її пароль.</li>' +
+      '<li>Знову відкрийте сторінку датчика.</li></ol></div>';
   }
   function grpVis() {
     var r = $('#i-region'), off = r.value === 'Вимкнено' || !r.value, h = $('#grp-hint');
     $('#grp-row').hidden = off; h.hidden = off;
+    // місто обрано, але ще не збережено: інакше вибір тихо загубиться
+    $('#grp-unsaved').hidden = off || (r.value === str(N.region) && $('#i-group').value.trim() === str(N.group));
     var site = r.value.indexOf('Київ') === 0 ? 'https://www.dtek-kem.com.ua/ua/shutdowns' : r.value.indexOf('ДнЕМ') > 0 ? 'https://www.dtek-dnem.com.ua/ua/shutdowns' : '';
     if (r.value.indexOf('Запоріжжя') === 0) { setHTML(h, 'Де взяти номер черги: на <a class="lnk" href="https://www.zoe.com.ua/outage/" target="_blank" rel="noopener">сайті Запоріжжяобленерго</a> натисніть «Дізнатися свою чергу» і введіть адресу. Номер виглядає як 3.2.'); return; }
     setHTML(h, site
@@ -512,7 +590,9 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
 
   function renderPlan() {
     var plan = $('#plan'), add = $('#addplan'), on = schedOn(), raw = str(N.sched);
-    add.hidden = on || !S[N.region];
+    add.hidden = on || !S[N.region] || tgInfo().stage !== 'done';     // спершу Telegram, графік потім
+    $('#addplan-rem').hidden = val(N.rem) !== true;
+    $('#rem-row').hidden = !on;
     plan.hidden = !on;
     if (!on) return;
     if (raw === 'err') { setHTML(plan, '<p class="next" style="margin:0">Не вдалося отримати графік. Перевірте номер черги та інтернет.</p>'); return; }
@@ -546,10 +626,16 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     var on = val(N.power) !== false;
     var since = num(N.since);
     var lamp = $('#lamp'), late = Date.now() - t0 > 30000;
-    document.body.classList.toggle('dark', armed && !on);
-    lamp.classList.toggle('wait', !armed);
-    lamp.classList.toggle('fault', known && !armed && late);
-    if (!known) {
+    // датчик шле ping кожні 10 с: 25 с тиші або обрив означають, що стан на картці вже не свіжий
+    var stale = (!online && offAt && Date.now() - offAt > 15000) || (lastEv && Date.now() - lastEv > 25000);
+    noPower = armed && !on;
+    document.body.classList.toggle('dark', armed && !on && !stale);
+    lamp.classList.toggle('wait', !armed || !!stale);
+    lamp.classList.toggle('fault', known && !armed && late && !stale);
+    if (stale) {
+      setText($('#state'), 'Немає зв\'язку');
+      setText($('#sub'), 'Датчик не відповідає.' + (known && armed ? ' Останній відомий стан: ' + (on ? 'світло є.' : 'світла немає.') : ''));
+    } else if (!known) {
       setText($('#state'), '…'); setText($('#sub'), 'Підключаюсь до датчика…');
     } else if (!armed) {
       setText($('#state'), late ? 'Не бачу живлення' : 'Готуюсь');
@@ -559,8 +645,13 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     } else {
       setText($('#state'), on ? 'Світло є' : 'Світла немає');
       var now = Date.now() / 1000;
-      setText($('#sub'), since > 0 ? 'з ' + hhmm(since) + ' · ' + dur(now - since) : on ? 'Датчик стежить' : 'Датчик працює від запасу');
+      setText($('#sub'), since > 0 ? 'з ' + dayTime(since) + ' · ' + dur(now - since) : on ? 'Датчик стежить' : 'Датчик працює від вбудованого запасу енергії');
     }
+    // сповіщення не підуть: кажемо про це на головній картці, а не лише в розділі налаштувань
+    var ti = tgInfo(), tw = $('#tgwarn'), tws = stale || S[N.hasTok] === undefined || S[N.chat] === undefined ? '' : ti.stage !== 'done'
+      ? 'Сповіщення в Telegram ще не налаштовані. <button class="lnk" type="button">Налаштувати</button>'
+      : ti.bad ? 'Telegram не приймає повідомлення. <button class="lnk" type="button">Перевірити</button>' : '';
+    tw.hidden = !tws; if (tws) setHTML(tw, tws);
     var place = str(N.place) || 'Дім';
     document.title = armed ? (on ? 'Світло є' : 'Світла немає') + ' · ' + place : 'Світло';
     favicon(!armed || on);
@@ -588,9 +679,13 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     var svg = $('#chart'), r = svg.getBoundingClientRect();
     var W = Math.max(200, Math.round(r.width) || 300), H = Math.round(r.height) || 90, now = Date.now(), span = 600000;
     svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
-    var lo = 3.2, hi = 5.5;
+    // шкала за даними (не менше 0.5 В), щоб звичайні коливання не тиснулись до верху
+    var vis = trace.filter(function (p) { return now - p.t <= span; }), vs = vis.map(function (p) { return p.v; });
+    if (th != null) vs.push(th);
+    var lo = vs.length ? Math.min.apply(null, vs) - 0.1 : 3.2, hi = vs.length ? Math.max.apply(null, vs) + 0.1 : 5.5;
+    if (hi - lo < 0.5) { var mid = (hi + lo) / 2; lo = mid - 0.25; hi = mid + 0.25; }
     var y = function (v) { return H - 4 - (Math.max(lo, Math.min(hi, v)) - lo) / (hi - lo) * (H - 8); };
-    var pts = trace.filter(function (p) { return now - p.t <= span; }).map(function (p) {
+    var pts = vis.map(function (p) {
       return (W - (now - p.t) / span * W).toFixed(1) + ',' + y(p.v).toFixed(1);
     });
     var html = '';
@@ -611,25 +706,39 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     var d0 = new Date(); d0.setHours(0, 0, 0, 0); var s0 = d0.getTime() / 1000, sum = 0;
     rows.forEach(function (r) { var a = Math.max(r[0], s0), b = r[0] + r[1]; if (b > a) sum += b - a; });
     setHTML($('#jrn-sum'), 'сьогодні без світла <b>' + (sum ? dur(sum) : '0 хв') + '</b>');
-    setHTML($('#jrn-body'), '<ul class="jrn">' + rows.map(function (r) {
-      var d = new Date(r[0] * 1000);
-      return '<li><span>' + p2(d.getDate()) + '.' + p2(d.getMonth() + 1) + '</span><span>' + hhmm(r[0]) + ' до ' + hhmm(r[0] + r[1]) +
+    // останні 5, решта за кнопкою; дата один раз заголовком дня
+    var shown = jrnAll ? rows : rows.slice(0, 5), lastDay = '', html = '';
+    shown.forEach(function (r) {
+      var d = new Date(r[0] * 1000), dd = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      var ago = Math.round((s0 * 1000 - dd) / 86400000);
+      var day = ago <= 0 ? 'Сьогодні' : ago === 1 ? 'Учора' : p2(d.getDate()) + '.' + p2(d.getMonth() + 1);
+      if (day !== lastDay) { html += '<li class="day">' + day + '</li>'; lastDay = day; }
+      html += '<li><span>' + (r[1] < 60 ? 'о ' + hhmm(r[0]) : hhmm(r[0]) + ' до ' + hhmm(r[0] + r[1])) +
         '</span><b>' + (r[1] < 60 ? r[1] + ' с' : dur(r[1])) + '</b></li>';
-    }).join('') + '</ul>');
+    });
+    setHTML($('#jrn-body'), '<ul class="jrn">' + html + '</ul>' + (rows.length > 5
+      ? '<div class="more"><button class="lnk" type="button" id="a-jrn">' + (jrnAll ? 'Показати менше' : 'Показати всі (' + rows.length + ')') + '</button></div>' : ''));
+    if ($('#a-jrn')) $('#a-jrn').onclick = function () { jrnAll = !jrnAll; renderJournal(); };
   }
 
   // ---------- Telegram ----------
-  var lastStage = '';
+  function tgInfo() {
+    var tokenSet = val(N.hasTok) === true, chat = str(N.chat), tg = str(N.tg);
+    return {
+      tokenSet: tokenSet, chat: chat, tg: tg,
+      stage: !tokenSet ? 'bot' : !chat ? 'chat' : 'done',
+      bad: /не приймає|не знайдено|заблоковано|Не вдалося|помилкою/.test(tg)
+    };
+  }
+  var lastStage = '', chatWaitFrom = 0;
   function renderSteps() {
     setText($('#wifi-meta'), (str(N.ssid) ? str(N.ssid) + ' · ' : '') + signal(num(N.rssi)));
-    var tokenSet = val(N.hasTok) === true, chat = str(N.chat);
-    var stage = !tokenSet ? 'bot' : !chat ? 'chat' : 'done';
+    var ti = tgInfo(), tokenSet = ti.tokenSet, chat = ti.chat, stage = ti.stage, tg = ti.tg, bad = ti.bad;
     $('#s-bot').className = tokenSet ? 'done' : 'now';
     $('#s-chat').className = chat ? 'done' : tokenSet ? 'now' : '';
     $('#b-test').disabled = stage !== 'done';
-    var tg = str(N.tg);
-    var bad = /не приймає|не знайдено|заблоковано|Не вдалося|помилкою/.test(tg);
-    setHTML($('#tgstat'), tg && stage === 'done' ? (bad ? '<span class="err">' + esc(tg) + '</span>' : 'Останнє сповіщення: ' + esc(tg.toLowerCase())) : '');
+    setHTML($('#tgstat'), stage !== 'done' ? 'Стане доступно, коли бот і чат будуть готові'
+      : !tg ? '' : bad ? '<span class="err">' + esc(tg) + '</span>' : 'Останнє сповіщення: ' + esc(tg.charAt(0).toLowerCase() + tg.slice(1)));
     if (S[N.hasTok] !== undefined)
       setHTML($('#v-tg'), stage === 'done' ? (bad ? '<span class="dot off"></span>помилка' : '<span class="dot"></span>працює')
         : '<span class="dot warn"></span>' + (stage === 'bot' ? 'потрібен бот' : 'чекає на /start'));
@@ -639,10 +748,10 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
       lastStage = key;
       if (!tokenSet || editing.token) {
         $('#bot-body').innerHTML = `
-          <div class="meta">Вставте токен, який дав @BotFather.</div>
-          <form class="row" id="f-token"><input type="password" class="mono" id="i-token" placeholder="123456789:AA…" autocomplete="off" spellcheck="false" aria-label="Токен бота"><button type="submit">Зберегти</button></form>
-          <details class="help"><summary>Де взяти токен</summary><ol>
-            <li>У Telegram відкрийте <b>@BotFather</b>.</li>
+          <div class="meta">Вставте токен, який дав @BotFather.${tokenSet ? ' <button class="lnk" type="button" id="a-token-no">Скасувати</button>' : ''}</div>
+          <form class="row" id="f-token"><input type="text" class="mono" id="i-token" placeholder="123456789:AA…" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Токен бота"><button type="submit">Зберегти</button></form>
+          <details class="help"${tokenSet ? '' : ' open'}><summary>Де взяти токен</summary><ol>
+            <li>У Telegram відкрийте <a class="lnk" href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a>.</li>
             <li>Надішліть <b>/newbot</b>, придумайте боту назву та ім'я, що закінчується на «bot».</li>
             <li>Скопіюйте токен із його відповіді, він схожий на <span style="font-family:var(--mono)">123456789:AAH…</span></li>
           </ol></details>`;
@@ -651,6 +760,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
           if (!/^\d{6,}:[\w-]{30,}$/.test(v)) { toast('Це не схоже на токен. Скопіюйте його повністю з @BotFather.'); return; }
           post(N.token, 'set', v).then(function () { editing.token = false; toast('Токен збережено'); schedule(); }, noAnswer);
         };
+        if ($('#a-token-no')) $('#a-token-no').onclick = function () { editing.token = false; renderSteps(); };
       } else {
         $('#bot-body').innerHTML = '<div class="meta">Токен збережено. <button class="lnk" type="button" id="a-token">Змінити</button></div>';
         $('#a-token').onclick = function () { editing.token = true; renderSteps(); };
@@ -672,7 +782,9 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
       }
     }
     var w = $('#chat-wait');
-    if (w) setHTML(w, bad ? '<span class="err">' + esc(tg) + '</span>' : '<span class="pulse"></span>Чекаю на ваше повідомлення…');
+    if (stage !== 'chat') chatWaitFrom = 0; else if (!chatWaitFrom) chatWaitFrom = Date.now();
+    if (w) setHTML(w, bad ? '<span class="err">' + esc(tg) + '</span>' : '<span class="pulse"></span>Чекаю на ваше повідомлення…' +
+      (Date.now() - chatWaitFrom > 120000 ? '<br>Не приходить? Перевірте, що пишете саме тому боту, токен якого вставили вище.' : ''));
 
     // розкрити потрібне один раз, коли стало відомо, що налаштовано
     if (!opened && S[N.hasTok] !== undefined && S[N.chat] !== undefined) {
@@ -703,7 +815,11 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     var cb = $('#i-upd'); if (on !== undefined && document.activeElement !== cb) cb.checked = on === true;
     var body = $('#upd-body');
     var isChecking = Date.now() - checking < 8000;
-    var key = (busy ? 'b' : avail ? 'a' + latest : 'n') + ver + (isChecking ? 'c' : '');
+    // без світла датчик живе від запасу енергії: якщо він скінчиться посеред запису, прошивка може не встати
+    $('#upd-nopower').hidden = !noPower || busy;
+    $('#b-fw').disabled = fwBusy || noPower || !$('#i-fw').files.length;
+    if ($('#b-upd')) $('#b-upd').disabled = noPower;
+    var key = (busy ? 'b' : avail ? 'a' + latest : 'n') + ver + (isChecking ? 'c' : '') + (noPower ? 'x' : '');
     if (body.__k === key) return;
     body.__k = key;
     if (busy) {
@@ -711,7 +827,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     } else if (avail) {
       body.innerHTML = '<p class="hint">Вийшла нова версія <b>' + esc(latest) + '</b>. У вас ' + esc(ver || '?') + '.' +
         (relUrl ? ' <a href="' + esc(relUrl) + '" class="lnk" target="_blank" rel="noopener">Що змінилось</a>' : '') + '</p>' +
-        '<div class="row" style="margin-top:0"><button type="button" id="b-upd">Оновити до ' + esc(latest) + '</button></div>';
+        '<div class="row" style="margin-top:0"><button type="button" id="b-upd"' + (noPower ? ' disabled' : '') + '>Оновити до ' + esc(latest) + '</button></div>';
       $('#b-upd').onclick = function () {
         post(N.upd, 'install').then(function () {
           installing = Date.now(); instFrom = ver; toast('Оновлення почалось. Не вимикайте датчик.'); schedule();
@@ -755,15 +871,39 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
       };
       return;
     }
-    body.innerHTML = '<p class="hint">' + (set ? 'Введіть новий пароль.' : 'Зараз сторінку відкриє будь-хто, хто підключений до вашого Wi-Fi. З паролем налаштування зможете змінювати лише ви.') + '</p>' +
-      '<form class="row" id="f-pass" style="margin-top:0"><input type="password" class="mono" id="i-pass" maxlength="32" placeholder="Щонайменше 6 символів" autocomplete="new-password" spellcheck="false" aria-label="Новий пароль"><button type="submit">Зберегти</button></form>' +
+    body.innerHTML = '<p class="hint">' + (set ? 'Введіть новий пароль.' : 'Зараз сторінку відкриє будь-хто, хто підключений до вашого Wi-Fi. З паролем налаштування зможете змінювати лише ви.') +
+      ' Лише латинські літери, цифри й знаки, без пробілів, щонайменше 6 символів.</p>' +
+      '<form id="f-pass">' +
+      '<div class="row" style="margin-top:0"><input type="password" class="mono" id="i-pass" maxlength="32" placeholder="Новий пароль" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-label="Новий пароль"></div>' +
+      '<div class="row"><input type="password" class="mono" id="i-pass2" maxlength="32" placeholder="Повторіть пароль" autocomplete="new-password" autocapitalize="off" spellcheck="false" aria-label="Повторіть пароль"></div>' +
+      '<label class="chk small"><input type="checkbox" id="i-passshow"><span>Показати пароль</span></label>' +
+      '<p class="hint" id="pass-msg" style="margin:4px 0 0"></p>' +
+      '<div class="row"><button type="submit" id="b-pass" disabled>Зберегти</button>' + (set ? '<button class="ghost" type="button" id="a-pass-no">Скасувати</button>' : '') + '</div></form>' +
       '<p class="hint" style="margin:10px 0 0">Після збереження браузер попросить увійти: логін <b>admin</b>, пароль той, що ви задали. Якщо забудете пароль, натисніть скріпкою кнопку в отворі корпусу і тримайте 10 секунд. Датчик скине всі налаштування.</p>';
+    function passCheck() {
+      var a = $('#i-pass').value, b = $('#i-pass2').value, m = '';
+      if (a && !/^[\x21-\x7e]+$/.test(a)) m = 'Лише латинські літери, цифри й знаки, без пробілів. Перевірте розкладку.';
+      else if (a && a.length < 6) m = 'Щонайменше 6 символів, зараз ' + a.length + '.';
+      else if (a && b && a !== b) m = 'Паролі не збігаються.';
+      setHTML($('#pass-msg'), m ? '<span class="err">' + m + '</span>' : '');
+      $('#b-pass').disabled = !!m || !a || a !== b;
+      return !$('#b-pass').disabled;
+    }
+    $('#i-pass').oninput = $('#i-pass2').oninput = passCheck;
+    $('#i-passshow').onchange = function () { var t = this.checked ? 'text' : 'password'; $('#i-pass').type = t; $('#i-pass2').type = t; };
+    if ($('#a-pass-no')) $('#a-pass-no').onclick = function () { editing.pass = false; renderPass(); };
     $('#f-pass').onsubmit = function (e) {
-      e.preventDefault(); var v = $('#i-pass').value;
-      if (v.length < 6) { toast('Пароль закороткий, потрібно щонайменше 6 символів'); return; }
-      if (!/^[\x21-\x7e]+$/.test(v)) { toast('Лише латинські літери, цифри й знаки, без пробілів'); return; }
-      post(N.pass, 'set', v).then(function () { editing.pass = false; toast('Пароль збережено'); setTimeout(function () { location.reload(); }, 900); }, noAnswer);
+      e.preventDefault(); if (!passCheck()) return;
+      post(N.pass, 'set', $('#i-pass').value).then(function () { editing.pass = false; toast('Пароль збережено'); setTimeout(function () { location.reload(); }, 900); }, noAnswer);
     };
+  }
+
+  function renderHa() {
+    var k = val(N.hakey), inp = $('#i-hakey');
+    if (typeof k !== 'string') k = '';
+    if (inp.value !== k) inp.value = k;
+    $('#b-hakey').disabled = !k;
+    setText($('#v-ha'), k ? 'ключ готовий' : 'ключ готується');
   }
 
   function renderSchedForm() {
@@ -784,14 +924,19 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
   }
 
   function render() {
-    renderStatus(); renderPlan(); renderJournal(); renderSteps(); renderSchedForm(); renderPass(); renderUpdate(); renderQuiet();
-    $('#dot').className = 'dot' + (online ? '' : ' off');
-    setText($('#linktxt'), online ? 'на зв\'язку' : 'немає зв\'язку з датчиком');
+    if (gone) return;
+    renderStatus(); renderPlan(); renderJournal(); renderSteps(); renderSchedForm(); renderPass(); renderHa(); renderUpdate(); renderQuiet();
+    var quiet = lastEv && Date.now() - lastEv > 25000;
+    // з'єднання могло зависнути без обриву: відкриваємо нове, поки датчик не відповість
+    if (quiet && Date.now() - reconAt > 15000) { reconAt = Date.now(); try { es.close(); } catch (x) {} connect(); }
+    $('#dot').className = 'dot' + (online && !quiet ? '' : ' off');
+    setText($('#linktxt'), online && !quiet ? 'на зв\'язку' : 'немає зв\'язку з датчиком');
   }
 
   // ---------- дані ----------
+  var es = null, reconAt = 0;
   function connect() {
-    var es = new EventSource('/events');
+    es = new EventSource('/events');
     es.addEventListener('state', function (e) {
       var d; try { d = JSON.parse(e.data); } catch (x) { return; }
       S[d.id] = d;
@@ -807,10 +952,10 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
         trace.push({ t: Date.now(), v: d.value });
         if (trace.length > 900) trace.shift();
       }
-      online = true; schedule();
+      online = true; offAt = 0; lastEv = Date.now(); schedule();
     });
-    es.addEventListener('ping', function () { online = true; schedule(); });
-    es.onerror = function () { online = false; schedule(); };
+    es.addEventListener('ping', function () { online = true; offAt = 0; lastEv = Date.now(); schedule(); });
+    es.onerror = function () { online = false; if (!offAt) offAt = Date.now(); schedule(); setTimeout(schedule, 16000); };
   }
   var pending = false;
   function schedule() { if (!pending) { pending = true; requestAnimationFrame(function () { pending = false; render(); }); } }
@@ -869,6 +1014,6 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     }
   }
 
-  function start() { build(); render(); logInit(); connect(); setInterval(schedule, 20000); }
+  function start() { build(); render(); logInit(); connect(); setInterval(schedule, 5000); }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();

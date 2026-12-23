@@ -3,6 +3,8 @@
 #include "esphome.h"
 #include <sys/time.h>
 #include "esphome/components/web_server_base/web_server_base.h"
+#include "esphome/components/api/api_server.h"
+#include "esphome/core/alloc_helpers.h"
 #include "svitlo_core.h"
 
 namespace sv {
@@ -19,6 +21,31 @@ inline void web_lock(const std::string &pass) {
   b->set_auth_username("admin");
 }
 
+// ---------- ключ для Home Assistant ----------
+// API ESPHome без ключа віддає всім у мережі токен бота й пароль сторінки. Тому датчик при
+// першому запуску сам створює випадковий ключ (у кожного свій, у прошивці його немає) і зберігає
+// у флеш. Без ключа до API не підключитись. Той самий ключ є паролем для OTA ESPHome.
+// Скидання налаштувань стирає флеш, і на наступному запуску буде новий ключ.
+inline std::string ha_key() {
+  auto *api = esphome::api::global_api_server;
+  if (api == nullptr) return "";
+  auto &ctx = api->get_noise_ctx();
+  if (!ctx.has_psk()) {
+    esphome::noise::psk_t psk{};
+    do {
+      if (!esphome::random_bytes(psk.data(), psk.size())) return "";
+    } while (esphome::noise::NoiseContext::is_all_zeros(psk));
+    if (!api->save_noise_psk(psk, true)) { ESP_LOGW("svitlo", "Не вдалося зберегти ключ"); return ""; }
+    ESP_LOGI("svitlo", "Створено ключ для Home Assistant");
+    // ESPHome вмикає збережений ключ через 100 мс (api_server.cpp, update_noise_psk_),
+    // тож ctx ще порожній: віддаємо щойно створений.
+    return esphome::base64_encode(psk.data(), psk.size());
+  }
+  esphome::noise::psk_t cur{};
+  ctx.load_psk(cur);
+  return esphome::base64_encode(cur.data(), cur.size());
+}
+
 // ---------- час із відповіді Telegram ----------
 // Після повного знеструмлення точний час від SNTP інколи приходить за 20+ с, а повідомлення
 // «світло повернулось» чекає на час. Сервер Telegram кладе час у заголовок Date кожної
@@ -30,6 +57,39 @@ inline void time_from_http(const std::string &date) {
   struct timeval tv = {(time_t) e, 0};
   settimeofday(&tv, nullptr);
   ESP_LOGI("svitlo", "Час узято з відповіді Telegram: %s", date.c_str());
+}
+
+// ---------- повтор «зникло» / «повернулось» ----------
+// Якщо повідомлення не пішло (немає мережі, роутер ще вантажиться, Telegram відповів 5xx/429),
+// пробуємо ще раз кожні 30 с, але не довше 5 хв від першої спроби. Порядок зберігається.
+struct Retry { std::string msg; int kind; uint32_t until, next; };
+inline std::vector<Retry> &retries() { static std::vector<Retry> q; return q; }
+inline bool retry_has(int kind) {
+  for (auto &r : retries()) if (r.kind == kind) return true;
+  return false;
+}
+// поставити в чергу (delay_ms = коли пробувати); якщо вже є, лише відкласти наступну спробу
+inline void retry_queue(const std::string &msg, int kind, uint32_t delay_ms) {
+  uint32_t now = esphome::millis();
+  for (auto &r : retries()) if (r.msg == msg) { r.next = now + delay_ms; return; }
+  if (retries().size() >= 4) return;
+  retries().push_back({msg, kind, now + 300000, now + delay_ms});
+}
+inline void retry_done(const std::string &msg) {
+  auto &q = retries();
+  for (auto it = q.begin(); it != q.end(); ++it) if (it->msg == msg) { q.erase(it); return; }
+}
+// перше в черзі, якщо час; прострочене (5 хв) викидає і ставить expired
+inline bool retry_due(bool online, std::string &msg, int &kind, bool &expired) {
+  auto &q = retries();
+  if (q.empty()) return false;
+  uint32_t now = esphome::millis();
+  auto &r = q.front();
+  if ((int32_t) (now - r.until) >= 0) { q.erase(q.begin()); expired = true; return false; }
+  if (!online || (int32_t) (now - r.next) < 0) return false;
+  msg = r.msg; kind = r.kind;
+  r.next = now + 45000;                                  // поки йде спроба (до 30 с), не чіпаємо
+  return true;
 }
 
 // ---------- графік відключень ----------

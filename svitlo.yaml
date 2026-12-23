@@ -12,7 +12,7 @@
 
 substitutions:
   ap_name: "Svitlo-Setup"
-  fw_version: "1.4.0"        # версія прошивки: збільшувати перед кожним випуском
+  fw_version: "1.4.1"        # версія прошивки: збільшувати перед кожним випуском
   fw_manifest: "manifest.json"   # файл, з якого датчик дізнається про нові версії
   fw_branch: "firmware"          # гілка на GitHub, де лежить цей файл і прошивка
   wifi_min_v: "4.3f"             # нижче цієї напруги на старті Wi-Fi не вмикаємо (іоністор сідає або заряджається)
@@ -28,6 +28,14 @@ esphome:
     name: "svitlo.sensor"
     version: ${fw_version}
   on_boot:
+    # Після запуску всіх компонентів: ключ для Home Assistant (створити, якщо ще немає),
+    # він же пароль OTA. Показується на сторінці в розділі «Home Assistant».
+    - priority: -100
+      then:
+        - lambda: |-
+            std::string k = sv::ha_key();
+            if (!k.empty()) id(ota_esp).set_auth_password(k);
+            id(ha_key_ts).publish_state(k);
     - priority: 600            # до запуску вебсервера: застосувати пароль сторінки (або зняти, якщо не задано)
       then:
         - lambda: 'sv::web_lock(id(web_pass).state);'
@@ -63,12 +71,21 @@ preferences:
 
 logger:
   level: INFO
+  logs:
+    http_request: NONE         # ESPHome пише в лог повну адресу запиту, а в ній токен бота. Код помилки пишемо самі.
 
 api:
   reboot_timeout: 0s           # працює і без Home Assistant
+  # Ключ шифрування не в прошивці: датчик створює свій при першому запуску (sv::ha_key).
+  # Поки ключа немає (перші миті першого запуску), API приймає підключення без шифрування.
+  encryption: {}
 
 ota:
   - platform: esphome
+    id: ota_esp
+    # Заглушка: на старті пароль OTA замінюється ключем датчика (див. on_boot -100).
+    # Діє лише у безпечному режимі, де on_boot не виконується.
+    password: "c1f0e2a95b7d4836"
   - platform: web_server       # оновлення прошивки файлом зі сторінки пристрою
   - platform: http_request     # оновлення з GitHub за кнопкою на сторінці
     id: ota_http
@@ -158,6 +175,7 @@ web_server:
   css_url: ""
   js_url: "/0.js?v=${fw_version}"   # номер версії в адресі, щоб браузер не показував стару сторінку після оновлення
   js_include: "svitlo-ui.js"   # власна сторінка (без інтернету)
+  log: false                   # лог на сторінці не потрібен (вона слухає лише стан), а відкрити його міг будь-хто в мережі
   auth:                        # пароль задає користувач на сторінці (text «Пароль сторінки»); логін завжди admin.
     type: digest               # Значення нижче: заглушка до on_boot, справжній пароль ставить sv::web_lock.
     username: admin
@@ -207,6 +225,15 @@ globals:
   - id: boot_restore_pending   # після перезавантаження треба повідомити «повернулось»
     type: bool
     initial_value: 'false'
+  - id: arm_ms                 # millis() останньої зміни стану (або коли датчик побачив рівне живлення)
+    type: uint32_t
+    initial_value: '0'
+  - id: change_fix             # стан змінився, коли часу ще не було: дописати change_ts, щойно час з'явиться
+    type: bool
+    initial_value: 'false'
+  - id: restore_ts             # коли повернулось світло після перезапуску (для «повернулось»; 0 = зараз)
+    type: int
+    initial_value: '0'
   - id: ip_hash               # під якою адресою датчик востаннє повідомив про себе в Telegram
     type: uint32_t
     restore_value: true
@@ -257,7 +284,12 @@ text:
     entity_category: config
     icon: mdi:key
     on_value:
-      - lambda: 'id(cmds_done) = false;'
+      # Новий бот: номери його повідомлень інші. Старий номер змусив би Telegram видаляти нові
+      # повідомлення (offset більший за їхні номери), тож починаємо як після перезапуску.
+      - lambda: |-
+          id(cmds_done) = false;
+          id(tg_upd) = 0;
+          id(tg_synced) = false;
   - platform: template
     name: "Telegram: Chat ID"
     id: tg_chat
@@ -385,7 +417,12 @@ sensor:
               id(power_on) = true;
               if (id(lost_ts) != 0) id(boot_restore_pending) = true;
               // звичайний перезапуск при світлі: час «світло є з …» лишається старим
-              if (id(lost_ts) != 0 || id(change_ts) == 0) { auto t = id(sntp_time).now(); id(change_ts) = t.is_valid() ? (int) t.timestamp : 0; }
+              id(arm_ms) = millis();
+              if (id(lost_ts) != 0 || id(change_ts) == 0) {
+                auto t = id(sntp_time).now();
+                id(change_ts) = t.is_valid() ? (int) t.timestamp : 0;
+                id(change_fix) = !t.is_valid();     // часу ще нема: порахуємо назад від arm_ms, коли з'явиться
+              }
               ESP_LOGI("svitlo", "Стежу. Звичайний рівень %.2f V", v);
             }
             return;
@@ -404,6 +441,7 @@ sensor:
               auto t = id(sntp_time).now();
               id(lost_ts) = t.is_valid() ? (int) t.timestamp : 1;
               id(change_ts) = t.is_valid() ? (int) t.timestamp : 0;
+              id(arm_ms) = millis(); id(change_fix) = !t.is_valid();
               id(lost_sent) = false;
               ESP_LOGW("svitlo", "Світло зникло: %.2f V (рівень %.2f V)", v, id(baseline));
               id(on_lost).execute();
@@ -413,7 +451,7 @@ sensor:
             if (id(above_cnt) >= 8) {            // ~2 с стабільно
               id(above_cnt) = 0;
               id(power_on) = true;
-              { auto t = id(sntp_time).now(); id(change_ts) = t.is_valid() ? (int) t.timestamp : 0; }
+              { auto t = id(sntp_time).now(); id(change_ts) = t.is_valid() ? (int) t.timestamp : 0; id(arm_ms) = millis(); id(change_fix) = !t.is_valid(); }
               ESP_LOGW("svitlo", "Світло повернулось: %.2f V", v);
               id(on_restored).execute();
             }
@@ -433,13 +471,6 @@ sensor:
     accuracy_decimals: 2
     entity_category: diagnostic
     lambda: 'return id(baseline);'
-    update_interval: 5s
-  - platform: template
-    name: "Стан з (unix)"
-    id: since
-    entity_category: diagnostic
-    accuracy_decimals: 0
-    lambda: 'return id(change_ts);'
     update_interval: 5s
   - platform: wifi_signal
     name: "Сигнал Wi-Fi"
@@ -499,6 +530,20 @@ light:
     internal: true
 
 text_sensor:
+  # Текстом, а не числом: число з комою має лише 7 цифр і губило до 3 хвилин («з 19:33» замість 19:36).
+  - platform: template
+    name: "Стан з (unix)"
+    id: since
+    entity_category: diagnostic
+    lambda: 'return to_string(id(change_ts));'
+    update_interval: 5s
+  - platform: template
+    name: "Ключ для Home Assistant"
+    id: ha_key_ts
+    icon: mdi:key-variant
+    entity_category: diagnostic
+    disabled_by_default: true
+    update_interval: never
   - platform: template
     name: "Останнє відключення"
     id: last_outage
@@ -703,9 +748,24 @@ interval:
             }
           }
 
+  # повтор «зникло» / «повернулось», якщо вони не пішли (svitlo.h, retry_*)
+  - interval: 5s
+    then:
+      - lambda: |-
+          std::string m; int k = 0; bool expired = false;
+          if (sv::retry_due(network::is_connected(), m, k, expired)) id(tg_send).execute(m, k);
+          if (expired) id(tg_status).publish_state("Не вдалося надіслати: 5 хвилин немає зв'язку з Telegram");
+
   # після перезавантаження (світло повернулось, коли ESP вже вимкнулась): повідомити, коли є Wi-Fi і час
   - interval: 3s
     then:
+      - lambda: |-
+          // світло повернулось, коли часу ще не було: той момент = зараз мінус скільки минуло з arm_ms
+          auto t = id(sntp_time).now();
+          if (id(change_fix) && t.is_valid()) {
+            id(change_fix) = false;
+            id(change_ts) = (int) t.timestamp - (int) ((millis() - id(arm_ms)) / 1000);
+          }
       - if:
           condition:
             lambda: 'return id(boot_restore_pending) && id(sntp_time).now().is_valid();'
@@ -713,7 +773,9 @@ interval:
             - if:
                 condition: wifi.connected
                 then:
-                  - lambda: 'id(boot_restore_pending) = false;'
+                  - lambda: |-
+                      id(boot_restore_pending) = false;
+                      id(restore_ts) = (int) id(sntp_time).now().timestamp - (int) ((millis() - id(arm_ms)) / 1000);
                   - script.execute: on_restored
 
 script:
@@ -722,7 +784,7 @@ script:
     max_runs: 6
     parameters:
       msg: std::string
-      kind: int                # 1 = «зникло» (відмічаємо доставку)
+      kind: int                # 1 = «зникло» (відмічаємо доставку), 2 = «повернулось»; 1 і 2 повторюються, якщо не пішли
     then:
       - if:
           condition:
@@ -761,6 +823,10 @@ script:
                         int c = response->status_code;
                         ESP_LOGI("svitlo", "Telegram: HTTP %d", c);
                         if (c == 200 && kind == 1) id(lost_sent) = true;
+                        if (kind > 0) {
+                          if (c >= 500 || c == 429) sv::retry_queue(msg, kind, 30000);   // збій на боці Telegram: ще раз
+                          else sv::retry_done(msg);
+                        }
                         auto t = id(sntp_time).now();
                         std::string at = t.is_valid() ? t.strftime(" о %H:%M") : "";
                         if (c == 200) id(tg_status).publish_state("Надіслано" + at);
@@ -768,6 +834,10 @@ script:
                         else if (c == 400) id(tg_status).publish_state("Чат не знайдено: надішліть боту /start і змініть чат");
                         else if (c == 403) id(tg_status).publish_state("Бот заблоковано в чаті, розблокуйте його");
                         else id(tg_status).publish_state("Не вдалося надіслати (" + to_string(c) + ")");
+                on_error:
+                  - lambda: |-
+                      ESP_LOGW("svitlo", "Telegram: немає відповіді");
+                      if (kind > 0) sv::retry_queue(msg, kind, 30000);   // немає мережі: ще раз за 30 с
           else:
             - logger.log: "Telegram ще не налаштовано (токен / Chat ID)"
             - lambda: 'id(tg_status).publish_state("Не налаштовано");' 
@@ -779,13 +849,16 @@ script:
           msg: !lambda |-
             auto t = id(sntp_time).now();
             std::string when = t.is_valid() ? t.strftime("%H:%M") : "";
-            return "🔴 " + std::string(id(place).state.empty() ? "Дім" : id(place).state) + ": світло зникло" + (when.empty() ? "" : " о " + when) + ".";
+            return "🔴 " + std::string(id(place).state.empty() ? "Дім" : id(place).state) + ": світло зникло" + (when.empty() ? "" : " о " + when) + ".\nПоки світла немає, датчик не відповідає на команди.";
           kind: 1
 
   - id: on_restored
     then:
       - lambda: |-
           auto t = id(sntp_time).now();
+          // після перезапуску світло повернулось раніше, ніж з'явився час: беремо той момент
+          if (t.is_valid() && id(restore_ts) > 0) t = ESPTime::from_epoch_local(id(restore_ts));
+          id(restore_ts) = 0;
           std::string msg = "🟢 " + std::string(id(place).state.empty() ? "Дім" : id(place).state) + ": світло повернулось";
           if (t.is_valid()) msg += " о " + t.strftime("%H:%M");
           msg += ".";
@@ -801,7 +874,7 @@ script:
             dur = buf;
             msg += " Не було " + dur + ".";
           }
-          if (!id(lost_sent)) msg += "\n(повідомлення про зникнення не вдалося надіслати)";
+          if (!id(lost_sent) && !sv::retry_has(1)) msg += "\n(повідомлення про зникнення не вдалося надіслати)";
           if (id(lost_ts) > 1 && t.is_valid()) {
             sv::journal_add(id(jr), (uint32_t) id(lost_ts), (uint32_t) std::max(0, (int) t.timestamp - id(lost_ts)));
             id(journal_txt).publish_state(sv::journal_text(id(jr)));
@@ -809,7 +882,9 @@ script:
           if (t.is_valid()) id(last_outage).publish_state(t.strftime("%d.%m %H:%M") + (dur.empty() ? "" : ", не було " + dur));
           id(lost_ts) = 0;
           id(lost_sent) = false;
-          id(tg_send).execute(msg, 0);
+          // «зникло» ще чекає повтору: «повернулось» стає за ним у чергу, щоб не прийти раніше
+          if (sv::retry_has(1)) sv::retry_queue(msg, 2, 0);
+          else id(tg_send).execute(msg, 2);
 
   - id: tg_test
     then:
