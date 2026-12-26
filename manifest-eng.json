@@ -1,0 +1,13 @@
+{
+  "name": "Світло",
+  "version": "1.4.1.6",
+  "builds": [
+    {
+      "chipFamily": "ESP32-C3",
+      "ota": {
+        "path": "svitlo-eng-1.4.1.6.ota.bin",
+        "md5": "52835d212893ab04757a15e9b372440a"
+      }
+    }
+  ]
+}
