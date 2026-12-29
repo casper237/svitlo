@@ -1,6 +1,7 @@
 // Тести логіки датчика «Світло». Збираються звичайним компілятором:
 //   g++ -std=c++17 -I. tests/test_core.cpp -o test_core && ./test_core
 #include "svitlo_core.h"
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -136,6 +137,57 @@ static void test_regions() {
   CHECK(sv::region_ids("Дніпро · ЦЕК", r, d)); EQ(r, 3); EQ(d, 303);
   CHECK(!sv::region_ids("Вимкнено", r, d));
   CHECK(!sv::region_ids("Запоріжжя · Запоріжжяобленерго", r, d));
+  CHECK(!sv::region_ids("Київська область · ДТЕК Київські регіональні електромережі", r, d));
+}
+
+static sv::KremParser run_krem(const std::string &file, const std::string &group, size_t chunk) {
+  sv::KremParser k(group);
+  for (size_t i = 0; i < file.size(); i += chunk)
+    if (k.feed(file.data() + i, std::min(chunk, file.size() - i))) break;
+  return k;
+}
+static int krem_date(uint32_t e) { return e == 1798063200u ? 20261224 : e == 1798063200u + 86400 ? 20261225 : 0; }
+
+static void test_krem(const std::string &dir) {
+  const std::string file = slurp(dir + "/krem_2026-12-24.json");
+  for (size_t chunk : {1, 7, 64, 512, 4096}) {
+    auto k = run_krem(file, "1.1", chunk);
+    EQ(k.days(), 1); EQ(k.epoch(0), 1798063200u); CHECK(k.have(0));
+    EQ(win(k.day(0)), std::string("360-450,630-930,1260-1440"));
+    CHECK(k.total() < 12000);                                    // тижневий preset не читаємо
+  }
+  EQ(win(run_krem(file, "2.1", 512).day(0)), std::string("0-240,690-1080"));
+  EQ(win(run_krem(file, "6.2", 512).day(0)), std::string("0-30,420-720,1050-1320"));
+  { auto k = run_krem(file, "9.9", 512); CHECK(!k.any_group()); }
+  { auto k = run_krem(file, "6.2", 512);
+    CHECK(sv::krem_apply(k, 20261224, 20261225, krem_date));
+    auto &S = sv::sched(); CHECK(S.ok);
+    EQ(S.d[0].date, 20261224); EQ(S.d[0].status, std::string("ScheduleApplies")); EQ(win(S.d[0]), std::string("0-30,420-720,1050-1320"));
+    EQ(S.d[1].date, 20261225); EQ(S.d[1].status, std::string("WaitingForSchedule")); EQ(S.d[1].n, 0); }
+  { auto k = run_krem(file, "6.2", 512);                         // дані вчорашні: на сьогодні графіка немає
+    CHECK(sv::krem_apply(k, 20261225, 20261226, krem_date));
+    EQ(sv::sched().d[0].status, std::string("WaitingForSchedule")); }
+  { auto k = run_krem(file, "9.9", 512);
+    CHECK(!sv::krem_apply(k, 20261224, 20261225, krem_date)); CHECK(sv::sched().failed); }
+  { const std::string em = "{\"fact\":{\"emergency\":true,\"data\":{},\"update\":\"29.12.2026 13:40\"},\"checked\":\"2026-12-29T11:40:00.000Z\"}";   // екстрені відключення
+    for (size_t chunk : {1, 7, 512}) {
+      auto k = run_krem(em, "1.1", chunk);
+      CHECK(k.emergency()); CHECK(!k.any_group());
+      CHECK(sv::krem_apply(k, 20261229, 20261230, krem_date));
+      EQ(sv::text(), std::string("20261229|EmergencyShutdowns||20261230|WaitingForSchedule|"));
+      CHECK(sv::emergency_at(20261229)); CHECK(!sv::emergency_at(20261230));
+      int st, en; CHECK(!sv::next_outage_at(20261229, 600, st, en));
+      EQ(sv::sched_message_at(20261229, "Дім", true, ""), std::string("📅 Дім, відключення за графіком\nСьогодні: екстрені відключення, графік не діє\nЗавтра: графіка ще немає"));
+    }
+    CHECK(!run_krem(file, "1.1", 512).emergency()); }
+  { const std::string own = slurp(dir + "/krem_own_2026-12-24.json");   // наш збирач svitlo-data: той самий fact, без пробілів
+    for (size_t chunk : {1, 13, 512}) { auto k = run_krem(own, "1.1", chunk); EQ(k.days(), 1); EQ(win(k.day(0)), std::string("360-450,630-930,1260-1440")); }
+    EQ(win(run_krem(own, "6.2", 512).day(0)), std::string("0-30,420-720,1050-1320")); }
+  // два дні
+  { std::string two = "{\"fact\": {\"data\": {\"1798063200\": {\"GPV1.1\": {\"1\": \"no\", \"2\": \"maybe\", \"3\": \"second\"}},"
+                      " \"1798149600\": {\"GPV1.1\": {\"24\": \"first\"}}}, \"update\": \"x\"}, \"preset\": {\"GPV1.1\": {\"1\": \"no\"}}}";
+    auto k = run_krem(two, "1.1", 5);
+    EQ(k.days(), 2); EQ(win(k.day(0)), std::string("0-60,150-180")); EQ(win(k.day(1)), std::string("1380-1410")); }
 }
 
 static void test_next_outage() {
@@ -216,6 +268,47 @@ static void test_http_date() {
   EQ(sv::http_date_epoch("garbage"), 0LL);
 }
 
+static void test_sched_changes() {
+  const int T = 20261226, N = 20261227, N2 = 20261228;
+  std::array<int, 4> mem = {0, 0, 0, 0};
+  // перший запуск: запам'ятати мовчки
+  set_sched(day(T, "ScheduleApplies", {{600, 840}}), day(N, "WaitingForSchedule", {}));
+  EQ(sv::sched_changes(mem, T), 0);
+  EQ(mem[0], T); EQ(mem[2], N);
+  // те саме ще раз: тихо
+  EQ(sv::sched_changes(mem, T), 0);
+  // сьогодні змінилось
+  set_sched(day(T, "ScheduleApplies", {{600, 900}}), day(N, "WaitingForSchedule", {}));
+  EQ(sv::sched_changes(mem, T), 1);
+  EQ(sv::sched_change_message(T, "Дім", 1), "📅 Дім: графік відключень змінився\nСьогодні: 10:00 до 15:00");
+  EQ(sv::sched_changes(mem, T), 0);
+  // з'явився графік на завтра
+  set_sched(day(T, "ScheduleApplies", {{600, 900}}), day(N, "ScheduleApplies", {{0, 240}, {1200, 1440}}));
+  EQ(sv::sched_changes(mem, T), 2);
+  EQ(sv::sched_change_message(T, "Дім", 2), "📅 Дім: графік відключень змінився\nЗавтра: 00:00 до 04:00, 20:00 до 24:00");
+  // скасували все на завтра
+  set_sched(day(T, "ScheduleApplies", {{600, 900}}), day(N, "ScheduleApplies", {}));
+  EQ(sv::sched_changes(mem, T), 2);
+  EQ(sv::sched_change_message(T, "Дім", 2), "📅 Дім: графік відключень змінився\nЗавтра: відключень немає");
+  // після півночі: завтра стало сьогодні, новий день мовчки
+  set_sched(day(N, "ScheduleApplies", {}), day(N2, "WaitingForSchedule", {}));
+  EQ(sv::sched_changes(mem, N), 0);
+  EQ(mem[0], N); EQ(mem[2], N2);
+  // обидва дні змінились
+  set_sched(day(N, "EmergencyShutdowns", {}), day(N2, "ScheduleApplies", {{300, 600}}));
+  EQ(sv::sched_changes(mem, N), 3);
+  EQ(sv::sched_change_message(N, "Гараж", 3), "📅 Гараж: графік відключень змінився\nСьогодні: екстрені відключення, графік не діє\nЗавтра: 05:00 до 10:00");
+  // графік недоступний: нічого не чіпаємо
+  auto before = mem; sv::sched().ok = false;
+  EQ(sv::sched_changes(mem, N), 0);
+  CHECK(mem == before);
+  // нова черга (налаштування скидають пам'ять): мовчки
+  mem = {0, 0, 0, 0};
+  set_sched(day(N, "ScheduleApplies", {{0, 120}}), day(N2, "ScheduleApplies", {}));
+  EQ(sv::sched_changes(mem, N), 0);
+  CHECK(sv::day_sig(day(N, "ScheduleApplies", {})) != 0);
+}
+
 int main(int argc, char **argv) {
   const std::string dir = argc > 1 ? argv[1] : "tests/data";
   test_zoe_line();
@@ -223,10 +316,12 @@ int main(int argc, char **argv) {
   test_zoe_headers();
   test_yasno(dir);
   test_regions();
+  test_krem(dir);
   test_next_outage();
   test_small();
   test_journal();
   test_sched_message();
+  test_sched_changes();
   test_http_date();
   std::cout << checked << " checks, " << failed << " failed\n";
   return failed ? 1 : 0;

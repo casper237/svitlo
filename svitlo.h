@@ -93,6 +93,18 @@ inline bool retry_due(bool online, std::string &msg, int &kind, bool &expired) {
 }
 
 // ---------- графік відключень ----------
+// Для інженерної збірки: відмітки про відправку «зникло» у журнал подій. У звичайній порожньо.
+// c: 'Q' почали, 'M' дійшло, 'H' Telegram відповів помилкою, 'F' немає відповіді; s: секунд від зникнення світла.
+inline std::function<void(char, int)> &tg_hook() { static std::function<void(char, int)> f; return f; }
+inline int since_lost(int lost_ts) {
+  long now = (long) ::time(nullptr);
+  if (lost_ts <= 1000 || now < lost_ts) return 255;
+  return now - lost_ts > 254 ? 254 : (int) (now - lost_ts);
+}
+inline void tg_mark(char c, int lost_ts) { if (tg_hook()) tg_hook()(c, since_lost(lost_ts)); }
+// помилка Telegram: замість секунд код відповіді мінус 300 (400 = 100, 429 = 129, 502 = 202), 255 = інший
+inline void tg_mark_code(int code) { if (tg_hook()) tg_hook()('h', code >= 300 && code < 555 ? code - 300 : 255); }
+
 inline int ymd(const esphome::ESPTime &t) { return t.year * 10000 + t.month * 100 + t.day_of_month; }
 
 inline void parse_day(JsonObject o, Day &d) {
@@ -158,6 +170,26 @@ inline bool fetch_zoe(esphome::http_request::HttpRequestComponent *http, const s
   return true;
 }
 
+// Київська область: сайт ДТЕК КРЕМ закритий антиботом, тому беремо JSON, який збирає наш репозиторій casper237/svitlo-data.
+inline bool fetch_krem(esphome::http_request::HttpRequestComponent *http, const std::string &group, const esphome::ESPTime &now, const StopFn &stop) {
+  Sched &S = sched();
+  esphome::ESPTime tom = esphome::ESPTime::from_epoch_local(now.timestamp + 86400);
+  uint32_t t0 = millis();
+  auto c = http->get(std::string("https://raw.githubusercontent.com/casper237/svitlo-data/data/kyiv-region.json"));
+  if (c == nullptr) { S.failed = true; return false; }
+  if (c->status_code != 200) { ESP_LOGW("svitlo", "Графік КРЕМ: HTTP %d", c->status_code); c->end(); S.failed = true; return false; }
+  KremParser k(group);
+  if (read_stream(c, [&](const char *d, size_t n) { return k.feed(d, n); }, stop)) return fetch_stopped();
+  auto date_of = [](uint32_t e) { return ymd(esphome::ESPTime::from_epoch_local(e + 7200)); };   // епоха = північ за Києвом
+  if (!krem_apply(k, ymd(now), ymd(tom), date_of)) {
+    ESP_LOGW("svitlo", "Графік КРЕМ: чергу «%s» не знайдено (днів %d, прочитано %u Б)", group.c_str(), k.days(), (unsigned) k.total());
+    return false;
+  }
+  ESP_LOGI("svitlo", "Графік КРЕМ: черга %s, сьогодні %d вікон, завтра %d, прочитано %u Б за %u мс", group.c_str(), S.d[0].n, S.d[1].n,
+           (unsigned) k.total(), (unsigned) (millis() - t0));
+  return true;
+}
+
 inline bool fetch(esphome::http_request::HttpRequestComponent *http, const std::string &region_opt, std::string group, const esphome::ESPTime &now, const StopFn &stop) {
   Sched &S = sched();
   S.fetched_ms = millis(); S.dirty = false;
@@ -166,6 +198,10 @@ inline bool fetch(esphome::http_request::HttpRequestComponent *http, const std::
   if (region_opt.rfind("Запоріжжя", 0) == 0) {
     if (group.empty()) { S.ok = false; S.failed = false; return false; }
     return fetch_zoe(http, group, now, stop);
+  }
+  if (region_opt.rfind("Київська область", 0) == 0) {
+    if (group.empty()) { S.ok = false; S.failed = false; return false; }
+    return fetch_krem(http, group, now, stop);
   }
   if (!region_ids(region_opt, region, dso) || group.empty()) { S.ok = false; S.failed = false; return false; }
   char url[160];

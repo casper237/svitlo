@@ -12,7 +12,7 @@
 
 substitutions:
   ap_name: "Svitlo-Setup"
-  fw_version: "1.4.1"        # версія прошивки: збільшувати перед кожним випуском
+  fw_version: "1.5.0"        # версія прошивки: збільшувати перед кожним випуском
   fw_manifest: "manifest.json"   # файл, з якого датчик дізнається про нові версії
   fw_branch: "firmware"          # гілка на GitHub, де лежить цей файл і прошивка
   wifi_min_v: "4.3f"             # нижче цієї напруги на старті Wi-Fi не вмикаємо (іоністор сідає або заряджається)
@@ -130,6 +130,13 @@ switch:
     restore_mode: RESTORE_DEFAULT_ON
     entity_category: config
     icon: mdi:alarm
+  - platform: template
+    name: "Зміна графіка (schchg)"   # повідомлення, коли графік на сьогодні чи завтра змінився
+    id: sch_notify
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    entity_category: config
+    icon: mdi:calendar-alert
   - platform: template
     name: "Кнопки в чаті (kb)"
     id: tg_kb
@@ -253,6 +260,9 @@ globals:
   - id: cmds_done              # меню команд бота вже оновлено після запуску
     type: bool
     initial_value: 'false'
+  - id: sch_mem                # останній графік, про який знаємо: [дата, відбиток] × 2 (пам'ятаємо і після перезапуску)
+    type: std::array<int, 4>
+    restore_value: true
   - id: remind_key             # про яке відключення за графіком уже попередили (пам'ятаємо і після перезапуску)
     type: int
     restore_value: true
@@ -320,7 +330,7 @@ text:
     entity_category: config
     icon: mdi:numeric
     on_value:
-      - lambda: 'sv::sched().dirty = true;'
+      - lambda: 'sv::sched().dirty = true; id(sch_mem) = {0, 0, 0, 0};'
 
 select:
   - platform: template
@@ -336,9 +346,11 @@ select:
       - "Дніпро · ДнЕМ"
       - "Дніпро · ЦЕК"
       - "Запоріжжя · Запоріжжяобленерго"
+      # нові пункти лише в кінець: вибір зберігається номером пункту
+      - "Київська область · ДТЕК Київські регіональні електромережі"
     initial_option: "Вимкнено"
     on_value:
-      - lambda: 'sv::sched().dirty = true;'
+      - lambda: 'sv::sched().dirty = true; id(sch_mem) = {0, 0, 0, 0};'
 
 number:
   - platform: template
@@ -736,6 +748,14 @@ interval:
             });
             std::string t = sv::text();
             if (id(sched_txt).state != t) id(sched_txt).publish_state(t);
+            if (S.ok) {
+              int today = sv::ymd(now);
+              auto mem = id(sch_mem);
+              int mask = sv::sched_changes(mem, today);
+              if (mem != id(sch_mem)) id(sch_mem) = mem;
+              if (mask && id(sch_notify).state)
+                id(tg_send).execute(sv::sched_change_message(today, std::string(id(place).state.empty() ? "Дім" : id(place).state), mask), 0);
+            }
           }
           int st, en;
           if (sv::next_outage(now, st, en)) {
@@ -790,6 +810,8 @@ script:
           condition:
             lambda: 'return id(tg_token).state.size() > 20 && !id(tg_chat).state.empty();'
           then:
+            - lambda: |-
+                if (kind == 1) sv::tg_mark('Q', id(lost_ts));
             - wait_until:
                 condition: wifi.connected
                 timeout: 20s
@@ -823,6 +845,7 @@ script:
                         int c = response->status_code;
                         ESP_LOGI("svitlo", "Telegram: HTTP %d", c);
                         if (c == 200 && kind == 1) id(lost_sent) = true;
+                        if (kind == 1) { sv::tg_mark(c == 200 ? 'M' : 'H', id(lost_ts)); if (c != 200) sv::tg_mark_code(c); }
                         if (kind > 0) {
                           if (c >= 500 || c == 429) sv::retry_queue(msg, kind, 30000);   // збій на боці Telegram: ще раз
                           else sv::retry_done(msg);
@@ -837,6 +860,7 @@ script:
                 on_error:
                   - lambda: |-
                       ESP_LOGW("svitlo", "Telegram: немає відповіді");
+                      if (kind == 1) sv::tg_mark('F', id(lost_ts));
                       if (kind > 0) sv::retry_queue(msg, kind, 30000);   // немає мережі: ще раз за 30 с
           else:
             - logger.log: "Telegram ще не налаштовано (токен / Chat ID)"
@@ -916,7 +940,8 @@ script:
             }
             int st, en;
             if (sv::sched().ok) {
-              if (sv::next_outage(t, st, en)) {
+              if (t.is_valid() && sv::emergency_at(sv::ymd(t))) m += "\nЕкстрені відключення, графік зараз не діє.";
+              else if (sv::next_outage(t, st, en)) {
                 int cur = t.hour * 60 + t.minute;
                 if (st <= cur) m += "\nЗа графіком зараз відключення до " + sv::hm(en) + ".";
                 else m += "\nЗа графіком наступне відключення: " + std::string(st >= 1440 ? "завтра " : "") + sv::hm(st) + "-" + sv::hm(en) + ".";

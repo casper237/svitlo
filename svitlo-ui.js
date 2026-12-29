@@ -13,6 +13,7 @@
     updNow: 'button/Перевірити оновлення',
     quiet: 'switch/Тихі години (quiet)',
     rem: 'switch/Попередження за графіком (remind)',
+    chg: 'switch/Зміна графіка (schchg)',
     kb: 'switch/Кнопки в чаті (kb)',
     qfrom: 'number/Тихо з години (from)',
     qto: 'number/Тихо до години (to)',
@@ -334,7 +335,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
         <details class="sec" id="d-sch">
           <summary><span class="t">Графік відключень</span><span class="v" id="v-sch"></span></summary>
           <div class="body">
-            <p class="hint">Графік відключень для вашої черги. Є для Києва, Дніпра і Запоріжжя.</p>
+            <p class="hint">Графік відключень для вашої черги. Є для Києва, Київської області, Дніпра і Запоріжжя.</p>
             <form id="f-sch">
               <select id="i-region" aria-label="Регіон"></select>
               <div class="row" id="grp-row"><input type="text" class="mono" id="i-group" maxlength="8" inputmode="decimal" placeholder="Номер черги" autocomplete="off" aria-label="Номер черги"><button type="submit">Зберегти</button></div>
@@ -342,6 +343,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
               <p class="hint" id="grp-hint" style="margin:10px 0 0">Номер черги є на сайті або в застосунку вашого постачальника, шукайте за своєю адресою.</p>
             </form>
             <label class="chk" id="rem-row" hidden><input type="checkbox" id="i-rem"><span>Попереджати в Telegram за 30 хвилин до відключення</span></label>
+            <label class="chk" id="chg-row" hidden><input type="checkbox" id="i-chg"><span>Повідомляти в Telegram, коли графік змінився</span></label>
           </div>
         </details>
 
@@ -476,6 +478,10 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
       var on = this.checked;
       post(N.rem, on ? 'turn_on' : 'turn_off').then(function () { toast(on ? 'Попереджатиму за 30 хвилин' : 'Попередження вимкнено'); }, noAnswer);
     };
+    $('#i-chg').onchange = function () {
+      var on = this.checked;
+      post(N.chg, on ? 'turn_on' : 'turn_off').then(function () { toast(on ? 'Повідомлятиму про зміни графіка' : 'Повідомлення про зміни вимкнено'); }, noAnswer);
+    };
     $('#i-quiet').onchange = function () {
       var on = this.checked;
       post(N.quiet, on ? 'turn_on' : 'turn_off').then(function () { toast(on ? 'Вночі повідомлення будуть без звуку' : 'Повідомлення завжди зі звуком'); }, noAnswer);
@@ -539,7 +545,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     $('#grp-row').hidden = off; h.hidden = off;
     // місто обрано, але ще не збережено: інакше вибір тихо загубиться
     $('#grp-unsaved').hidden = off || (r.value === str(N.region) && $('#i-group').value.trim() === str(N.group));
-    var site = r.value.indexOf('Київ') === 0 ? 'https://www.dtek-kem.com.ua/ua/shutdowns' : r.value.indexOf('ДнЕМ') > 0 ? 'https://www.dtek-dnem.com.ua/ua/shutdowns' : '';
+    var site = r.value.indexOf('Київська') === 0 ? 'https://www.dtek-krem.com.ua/ua/shutdowns' : r.value.indexOf('Київ') === 0 ? 'https://www.dtek-kem.com.ua/ua/shutdowns' : r.value.indexOf('ДнЕМ') > 0 ? 'https://www.dtek-dnem.com.ua/ua/shutdowns' : '';
     if (r.value.indexOf('Запоріжжя') === 0) { setHTML(h, 'Де взяти номер черги: на <a class="lnk" href="https://www.zoe.com.ua/outage/" target="_blank" rel="noopener">сайті Запоріжжяобленерго</a> натисніть «Дізнатися свою чергу» і введіть адресу. Номер виглядає як 3.2.'); return; }
     setHTML(h, site
       ? 'Де взяти номер черги: відкрийте <a class="lnk" href="' + site + '" target="_blank" rel="noopener">сайт ДТЕК</a>, введіть свою вулицю і будинок. Під адресою буде напис «Черга» з номером, наприклад 12.1.'
@@ -567,7 +573,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     if (!d) return '';
     if (d.slots.length) return 'Завтра без світла: ' + slotsText(d.slots);
     if (d.status === 'WaitingForSchedule') return 'Графіка на завтра ще немає';
-    if (d.status === 'EmergencyShutdowns') return 'Завтра: аварійні відключення, графік не діє';
+    if (d.status === 'EmergencyShutdowns') return 'Завтра: екстрені відключення, графік не діє';
     return 'Завтра відключень за графіком немає';
   }
   function schedOn() { var r = str(N.region); return !!r && r !== 'Вимкнено' && !!str(N.group); }
@@ -593,6 +599,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     add.hidden = on || !S[N.region] || tgInfo().stage !== 'done';     // спершу Telegram, графік потім
     $('#addplan-rem').hidden = val(N.rem) !== true;
     $('#rem-row').hidden = !on;
+    $('#chg-row').hidden = !on || val(N.chg) === undefined;
     plan.hidden = !on;
     if (!on) return;
     if (raw === 'err') { setHTML(plan, '<p class="next" style="margin:0">Не вдалося отримати графік. Перевірте номер черги та інтернет.</p>'); return; }
@@ -600,8 +607,11 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     if (!sc) { setHTML(plan, '<p class="next" style="margin:0"><span class="pulse"></span>Завантажую графік…</p>'); return; }
     var t = sc.today, cur = sc.cur, next = '';
     if (!t) { setHTML(plan, '<p class="next" style="margin:0">Графіка на сьогодні ще немає.</p>'); return; }
-    if (t.status === 'EmergencyShutdowns') next = '<b>Аварійні відключення</b>, графік зараз не діє';
-    else {
+    if (t.status === 'EmergencyShutdowns') {      // шкали немає: порожня виглядала б як день без відключень
+      setHTML(plan, '<p class="next" style="margin:0"><b>Екстрені відключення</b>, графік зараз не діє. Світло можуть вимкнути будь-коли.</p>' +
+        (tomText(sc.tomorrow) ? '<p class="tom">' + tomText(sc.tomorrow) + '</p>' : ''));
+      return;
+    } else {
       var inside = t.slots.filter(function (x) { return x[0] <= cur && cur < x[1]; })[0];
       var ahead = t.slots.filter(function (x) { return x[0] > cur; })[0];
       if (inside) next = 'За графіком зараз відключення <b>до ' + hm(inside[1]) + '</b>';
@@ -826,7 +836,8 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
       body.innerHTML = '<p class="hint" style="margin:0"><b>Встановлюю оновлення.</b> Не вимикайте датчик, за хвилину він перезапуститься сам.</p>';
     } else if (avail) {
       body.innerHTML = '<p class="hint">Вийшла нова версія <b>' + esc(latest) + '</b>. У вас ' + esc(ver || '?') + '.' +
-        (relUrl ? ' <a href="' + esc(relUrl) + '" class="lnk" target="_blank" rel="noopener">Що змінилось</a>' : '') + '</p>' +
+        (relUrl ? ' <a href="' + esc(relUrl) + '" class="lnk" target="_blank" rel="noopener">Що змінилось</a>' : '') +
+        ' <button class="lnk" type="button" id="a-updnow"' + (isChecking ? ' disabled' : '') + '>' + (isChecking ? 'Перевіряю…' : 'Перевірити ще раз') + '</button></p>' +
         '<div class="row" style="margin-top:0"><button type="button" id="b-upd"' + (noPower ? ' disabled' : '') + '>Оновити до ' + esc(latest) + '</button></div>';
       $('#b-upd').onclick = function () {
         post(N.upd, 'install').then(function () {
@@ -837,10 +848,11 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     } else {
       body.innerHTML = '<p class="hint" style="margin:0">У вас версія <b>' + esc(ver || '?') + '</b>' + (st === 'NO UPDATE' || (latest && !newer) ? ', вона найновіша.' : '.') +
         ' <button class="lnk" type="button" id="a-updnow"' + (isChecking ? ' disabled' : '') + '>' + (isChecking ? 'Перевіряю…' : 'Перевірити зараз') + '</button></p>';
-      $('#a-updnow').onclick = function () {
-        post(N.updNow, 'press').then(function () { checking = Date.now(); schedule(); setTimeout(schedule, 8200); }, noAnswer);
-      };
     }
+    var now = $('#a-updnow');
+    if (now) now.onclick = function () {
+      post(N.updNow, 'press').then(function () { checking = Date.now(); schedule(); setTimeout(schedule, 8200); }, noAnswer);
+    };
   }
 
   function renderQuiet() {
@@ -851,6 +863,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     if (b != null && act !== t) t.value = String(Math.round(b));
     $('#quiet-row').hidden = $('#quiet-hint').hidden = !cb.checked;
     var rm = val(N.rem), rc = $('#i-rem'); if (rm !== undefined && act !== rc) rc.checked = rm === true;
+    var cg = val(N.chg), cc = $('#i-chg'); if (cg !== undefined && act !== cc) cc.checked = cg === true;
     var kb = val(N.kb), kc = $('#i-kb'); if (kb !== undefined && act !== kc) kc.checked = kb === true;
   }
 
@@ -973,7 +986,7 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
     add('reset_reason', str(N.rst)); add('sleep_cycles', num(N.naps)); add('state_since_unix', num(N.since));
     add('telegram', str(N.tg)); add('last_outage', str(N.last)); add('schedule_region', str(N.region)); add('schedule_group', str(N.group));
     L.push('', '[events: time | event | volts | wifi dBm | chip C | uptime s]');
-    var EV = { B: 'start', L: 'POWER LOST', R: 'POWER BACK', A: 'watching', W: 'wifi up', D: 'wifi down', S: 'sleep', U: 'woke after sleeps', T: 'hourly' };
+    var EV = { B: 'start', L: 'POWER LOST', R: 'POWER BACK', A: 'watching', W: 'wifi up', D: 'wifi down', S: 'sleep', U: 'woke after sleeps', T: 'hourly', Q: 'tg lost: sending', M: 'tg lost: SENT', H: 'tg lost: HTTP error', F: 'tg lost: NO ANSWER', h: 'tg lost: error code' };
     var RR = { 1: 'power on', 3: 'restart', 4: 'crash', 5: 'watchdog', 6: 'watchdog', 7: 'watchdog', 8: 'sleep', 9: 'brownout', 11: 'usb' };
     var ev = (str(N.ev1) + str(N.ev2) + str(N.ev3)).split(';').filter(Boolean);
     ev.forEach(function (x) {
@@ -982,6 +995,8 @@ dt{color:var(--mute)} dd{margin:0;font-family:var(--mono);text-align:right}
       var name = EV[f[1]] || f[1];
       if (f[1] === 'B') name += ' (' + (RR[f[6]] || 'reason ' + f[6]) + ')';
       if (f[1] === 'U') name += ' (' + f[6] + ')';
+      if (f[1] === 'h') name += ' ' + (+f[6] === 255 ? '?' : 300 + +f[6]);
+      if ('QMHF'.indexOf(f[1]) >= 0) name += ' (' + (+f[6] === 255 ? '? s' : f[6] + ' s after outage') + ')';
       L.push(when + ' | ' + name + ' | ' + (+f[2] ? (f[2] / 1000).toFixed(2) : '-') + ' | ' + (+f[3] ? f[3] : '-') + ' | ' + (+f[4] ? f[4] : '-') + ' | ' + f[5]);
     });
     if (!ev.length) L.push('-');

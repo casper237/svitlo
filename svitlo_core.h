@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -35,7 +36,7 @@ inline void day_add(Day &d, int s, int e) {
 
 // пункт списку «Графік: регіон» у регіон / оператор Yasno
 inline bool region_ids(const std::string &opt, int &region, int &dso) {
-  if (opt.rfind("Київ", 0) == 0) { region = 25; dso = 902; return true; }
+  if (opt.rfind("Київ ·", 0) == 0) { region = 25; dso = 902; return true; }
   if (opt.find("ДнЕМ") != std::string::npos) { region = 3; dso = 301; return true; }
   if (opt.find("ЦЕК") != std::string::npos) { region = 3; dso = 303; return true; }
   return false;
@@ -178,6 +179,130 @@ inline bool zoe_apply(const ZoeParser &z, int today, int tomorrow) {
   return true;
 }
 
+// ---------- Київська область (ДТЕК КРЕМ) ----------
+// Файл kyiv-region.json ~60 КБ: на початку "fact": {"data": {"<епоха дня>": {"GPV1.1": {"1": "yes", … "24": "no"}, …}, …},
+// "update": …}, далі тижневий "preset", який не потрібен. Читаємо лише "fact" і зупиняємось на "update".
+// Значення години: no = вся година без світла, first / second = перша / друга половина,
+// maybe, mfirst, msecond = можливе відключення (як Possible у Yasno, не рахуємо), yes = світло є.
+// Коли ДТЕК оголошує екстрені відключення і прибирає графік, збирач пише "emergency":true перед "update", а днів немає.
+class KremParser {
+ public:
+  explicit KremParser(const std::string &group) : key_("\"GPV" + group + "\"") { buf_.reserve(1024); }
+  // Повертає true, коли більше читати не треба.
+  bool feed(const char *data, size_t len) {
+    if (done_) return true;
+    buf_.append(data, len); total_ += len;
+    bool more = true;
+    while (more && !done_) {
+      more = false;
+      if (!in_fact_) {
+        size_t p = buf_.find("\"fact\"");
+        if (p == std::string::npos) { if (buf_.size() > 16) buf_.erase(0, buf_.size() - 16); break; }
+        buf_.erase(0, p + 6); in_fact_ = true; more = true; continue;
+      }
+      if (!emergency_) {
+        size_t pe = buf_.find("\"emergency\":true"), u = buf_.find("\"update\"");
+        if (pe != std::string::npos && (u == std::string::npos || pe < u)) emergency_ = true;
+      }
+      bool part = false;
+      size_t pd = find_day(part), pg = buf_.find(key_), pu = buf_.find("\"update\"");
+      size_t first = pd < pg ? pd : pg; if (pu < first) first = pu;
+      if (first == std::string::npos) { if (buf_.size() > 64) buf_.erase(0, buf_.size() - 64); break; }
+      if (first == pd && part) { if (pd > 32) buf_.erase(0, pd - 32); break; }   // ключ обірвався на межі шматка; хвіст лишаємо для "emergency"
+      if (first == pu) { done_ = true; break; }
+      if (first == pd) {
+        size_t q = buf_.find('"', pd + 1);
+        long long e = 0;
+        for (size_t i = pd + 1; i < q; i++) e = e * 10 + (buf_[i] - '0');
+        if (ndays_ < 3) { epoch_[ndays_] = (uint32_t) e; got_[ndays_] = false; ndays_++; }
+        buf_.erase(0, q + 1); more = true; continue;
+      }
+      // своя черга: чекаємо, поки об'єкт дочитається до '}'
+      size_t end = buf_.find('}', pg);
+      if (end == std::string::npos) { buf_.erase(0, pg); if (buf_.size() > 2000) done_ = true; break; }
+      if (ndays_ > 0 && !got_[ndays_ - 1]) parse_hours(buf_.substr(pg + key_.size(), end - pg - key_.size()), day_[ndays_ - 1]), got_[ndays_ - 1] = true;
+      buf_.erase(0, end + 1); more = true;
+    }
+    if (total_ > 40000) done_ = true;
+    return done_;
+  }
+  int days() const { return ndays_; }
+  uint32_t epoch(int k) const { return epoch_[k]; }
+  bool have(int k) const { return got_[k]; }
+  const Day &day(int k) const { return day_[k]; }
+  uint32_t total() const { return total_; }
+  bool emergency() const { return emergency_; }
+  bool any_group() const { for (int k = 0; k < ndays_; k++) if (got_[k]) return true; return false; }
+
+ private:
+  // ключ дня: "1798063200" (9-11 цифр у лапках, далі двокрапка)
+  size_t find_day(bool &part) const {
+    part = false;
+    for (size_t i = 0; i < buf_.size(); i++) {
+      if (buf_[i] != '"') continue;
+      size_t j = i + 1;
+      while (j < buf_.size() && isdigit((uint8_t) buf_[j])) j++;
+      size_t n = j - i - 1;
+      if (j >= buf_.size()) { if (n <= 11) { part = true; return i; } return std::string::npos; }
+      if (buf_[j] != '"' || n < 9 || n > 11) continue;
+      size_t k = j + 1;
+      while (k < buf_.size() && (buf_[k] == ' ' || buf_[k] == '\n' || buf_[k] == '\r')) k++;
+      if (k >= buf_.size()) { part = true; return i; }
+      if (buf_[k] == ':') return i;
+    }
+    return std::string::npos;
+  }
+  // {"1": "yes", "2": "no", …}
+  static void parse_hours(const std::string &s, Day &d) {
+    char v[25] = {0};
+    size_t p = 0;
+    while ((p = s.find('"', p)) != std::string::npos) {
+      size_t q = s.find('"', p + 1); if (q == std::string::npos) break;
+      int h = atoi(s.c_str() + p + 1);
+      size_t a = s.find('"', q + 1); if (a == std::string::npos) break;
+      size_t b = s.find('"', a + 1); if (b == std::string::npos) break;
+      std::string val = s.substr(a + 1, b - a - 1);
+      if (h >= 1 && h <= 24) v[h] = val == "no" ? 'n' : val == "first" ? 'f' : val == "second" ? 's' : 'y';
+      p = b + 1;
+    }
+    d.n = 0;
+    for (int h = 1; h <= 24; h++) {
+      int s0 = (h - 1) * 60;
+      if (v[h] == 'n') day_add(d, s0, s0 + 60);
+      else if (v[h] == 'f') day_add(d, s0, s0 + 30);
+      else if (v[h] == 's') day_add(d, s0 + 30, s0 + 60);
+    }
+  }
+  std::string key_, buf_;
+  bool in_fact_ = false, done_ = false, emergency_ = false;
+  int ndays_ = 0;
+  uint32_t epoch_[3] = {0, 0, 0};
+  bool got_[3] = {false, false, false};
+  Day day_[3];
+  uint32_t total_ = 0;
+};
+
+// результат KremParser у спільний графік. date_of: епоха початку дня у РРРРММДД (місцевий час).
+template<typename F> bool krem_apply(const KremParser &k, int today, int tomorrow, F date_of) {
+  Sched &S = sched();
+  if (k.emergency()) {                            // графіки не діють: сьогодні екстрені, про завтра ще нічого не відомо
+    S.d[0] = Day(); S.d[0].date = today; S.d[0].status = "EmergencyShutdowns";
+    S.d[1] = Day(); S.d[1].date = tomorrow; S.d[1].status = "WaitingForSchedule";
+    S.ok = true; S.failed = false;
+    return true;
+  }
+  if (!k.any_group()) { S.ok = false; S.failed = true; return false; }
+  int want[2] = {today, tomorrow};
+  for (int i = 0; i < 2; i++) {
+    S.d[i] = Day(); S.d[i].date = want[i]; S.d[i].status = "WaitingForSchedule";
+    for (int j = 0; j < k.days(); j++) {
+      if (k.have(j) && date_of(k.epoch(j)) == want[i]) { S.d[i] = k.day(j); S.d[i].date = want[i]; S.d[i].status = "ScheduleApplies"; break; }
+    }
+  }
+  S.ok = true; S.failed = false;
+  return true;
+}
+
 // Рядок для сторінки: "20261212|ScheduleApplies|330-540,810-1200|20261213|WaitingForSchedule|"
 inline std::string text() {
   Sched &S = sched();
@@ -190,6 +315,14 @@ inline std::string text() {
     if (i == 0) out += "|";
   }
   return out;
+}
+
+// Сьогодні екстрені відключення, графік не діє.
+inline bool emergency_at(int today) {
+  Sched &S = sched();
+  if (!S.ok) return false;
+  for (int i = 0; i < 2; i++) if (S.d[i].date == today) return S.d[i].status == "EmergencyShutdowns";
+  return false;
 }
 
 // Найближче відключення за графіком. today: РРРРММДД, cur: хвилини від півночі.
@@ -259,6 +392,15 @@ inline std::string dur_text(int s) {
 
 // ---------- відповіді бота на кнопки ----------
 // «Графік»: вікна відключень на сьогодні і завтра. today: РРРРММДД або 0, якщо час ще невідомий.
+// Рядок одного дня: «Сьогодні: 05:30 до 09:00, 19:00 до 24:00»
+inline std::string day_line(const Day &d, int today) {
+  std::string m = d.date == today ? "Сьогодні: " : "Завтра: ";
+  if (d.status == "EmergencyShutdowns") return m + "екстрені відключення, графік не діє";
+  if (d.n == 0) return m + (d.status == "ScheduleApplies" ? "відключень немає" : "графіка ще немає");
+  for (int k = 0; k < d.n; k++) m += std::string(k ? ", " : "") + hm(d.s[k]) + " до " + hm24(d.e[k]);
+  return m;
+}
+
 inline std::string sched_message_at(int today, const std::string &place, bool enabled, const std::string &ip) {
   Sched &S = sched();
   if (!enabled) return "📅 " + place + ": графік не налаштовано. Оберіть регіон і чергу на сторінці датчика: http://" + ip;
@@ -267,11 +409,44 @@ inline std::string sched_message_at(int today, const std::string &place, bool en
   for (int i = 0; i < 2; i++) {
     const Day &d = S.d[i];
     if (d.date == 0 || d.date < today) continue;
-    m += d.date == today ? "\nСьогодні: " : "\nЗавтра: ";
-    if (d.status == "EmergencyShutdowns") { m += "екстрені відключення, графік не діє"; continue; }
-    if (d.n == 0) { m += d.status == "ScheduleApplies" ? "відключень немає" : "графіка ще немає"; continue; }
-    for (int k = 0; k < d.n; k++) m += std::string(k ? ", " : "") + hm(d.s[k]) + " до " + hm24(d.e[k]);
+    m += "\n" + day_line(d, today);
   }
+  return m;
+}
+
+// ---------- зміна графіка ----------
+// Відбиток дня: стан і вікна. Однаковий графік дає однаковий відбиток.
+inline int day_sig(const Day &d) {
+  uint32_t h = 2166136261u;
+  auto mix = [&h](uint32_t v) { h ^= v; h *= 16777619u; };
+  for (char c : d.status) mix((uint8_t) c);
+  for (int k = 0; k < d.n; k++) { mix(d.s[k]); mix(d.e[k]); }
+  return (int) (h & 0x7fffffff) | 1;           // ніколи не 0: 0 означає «ще не бачили»
+}
+
+// Порівнює свіжий графік із запам'ятованим. mem: [дата0, відбиток0, дата1, відбиток1].
+// Повертає маску змінених днів (біт 0: d[0], біт 1: d[1]) і оновлює mem.
+// День, якого ще не бачили (новий після півночі, перший запуск, нова черга), запам'ятовується мовчки.
+inline int sched_changes(std::array<int, 4> &mem, int today) {
+  Sched &S = sched();
+  if (!S.ok) return 0;
+  int out[4] = {0, 0, 0, 0}, mask = 0;
+  for (int i = 0; i < 2; i++) {
+    const Day &d = S.d[i];
+    if (d.date == 0 || d.date < today) continue;
+    int sig = day_sig(d);
+    for (int j = 0; j < 2; j++)
+      if (mem[j * 2] == d.date && mem[j * 2 + 1] != 0 && mem[j * 2 + 1] != sig) mask |= 1 << i;
+    out[i * 2] = d.date; out[i * 2 + 1] = sig;
+  }
+  for (int j = 0; j < 4; j++) mem[j] = out[j];
+  return mask;
+}
+
+inline std::string sched_change_message(int today, const std::string &place, int mask) {
+  Sched &S = sched();
+  std::string m = "📅 " + place + ": графік відключень змінився";
+  for (int i = 0; i < 2; i++) if (mask & (1 << i)) m += "\n" + day_line(S.d[i], today);
   return m;
 }
 
